@@ -464,11 +464,11 @@ fn main() {
     # ================================================================
     # 3.1.2 measured 1121 (untoned) and 1505 (toned) bytes per sample here, and
     # 3.8.2 35, the output buffer plus the vec it was copied into. Since 3.8.3 the
-    # buffer is the vec (svara_vec_adopt), and 13 remain: the buffer's room, rounded
-    # up to a vec's capacity. The per-sample synthesis itself allocates nothing.
+    # buffer is the vec (svara_vec_adopt), and 13 remained while its size was a power
+    # of two. Since 3.15.0 it is the samples and no more: 8.
     var untoned = marginal_bytes(0);
     assert_eq(untoned > 0, 1, "control: the budget measurement reads a real number");
-    assert_eq(untoned < 20, 1, "untoned render stays under 20 bytes per sample");
+    assert_eq(untoned < 10, 1, "untoned render stays under 10 bytes per sample (3.14.0: 13)");
     var toned = marginal_bytes(1);
     assert_eq(toned > 0, 1, "control: the toned budget reads a real number");
     # hisab 3.4.1 holds calc_monotone_cubic_checked's scratch on its stack up to 16
@@ -484,6 +484,23 @@ fn main() {
     assert_eq(f0_at_bytes(svara_tone_to_contour(SVARA_TONE_DIPPING)), 0, "a tone contour allocates nothing");
     assert_eq(f0_at_bytes(flat_contour(16)), 0, "16 points allocate nothing");
     assert_eq(f0_at_bytes(flat_contour(17)) > 0, 1, "control: 17 points allocate, so the measure can see it");
+
+    # ================================================================
+    test_group("an event in the caller's allocator");
+    # ================================================================
+    var ea = arena_allocator(48);
+    var e_a = alloc_used();
+    var ev = svara_phoneme_event_new_a(ea, SVARA_PH_FRIC_S, 0.07, SVARA_STRESS_SECONDARY);
+    assert_eq(ev != 0, 1, "an arena of 48 bytes holds one event");
+    assert_eq(alloc_used() - e_a, 0, "which takes nothing from the default heap");
+    var ew = svara_phoneme_event_new(SVARA_PH_FRIC_S, 0.07, SVARA_STRESS_SECONDARY);
+    assert_eq(alloc_used() - e_a, sizeof(SvPhonemeEvent), "control: svara_phoneme_event_new takes 32 bytes of it");
+    assert_eq(SvPhonemeEvent_phoneme(ev), SvPhonemeEvent_phoneme(ew), "the same phoneme");
+    assert_eq(SvPhonemeEvent_duration(ev), SvPhonemeEvent_duration(ew), "the same duration");
+    assert_eq(SvPhonemeEvent_stress(ev), SvPhonemeEvent_stress(ew), "the same stress");
+    assert_eq(SvPhonemeEvent_tone(ev), SVARA_TONE_NONE, "and no tone");
+    assert_eq(svara_phoneme_event_new_a(ea, SVARA_PH_FRIC_S, 0.07, SVARA_STRESS_SECONDARY), 0,
+      "0 when the arena has no room for a second");
 
     # ================================================================
     test_group("render output is unchanged by the reuse");
@@ -523,7 +540,8 @@ fn main() {
     assert_eq(alloc_used() - fb < 256, 1, "estimate_formants allocates only its result");
     var ab = alloc_used();
     var spec2 = svara_spectral_analyze(frame, SR);
-    assert_eq(alloc_used() - ab < 32688, 1, "analyze allocates less than its old 32,688 bytes");
+    assert_eq(alloc_used() - ab <= 513 * 8 + 64, 1,
+      "analyze keeps its 513 magnitudes once and under 64 bytes more (3.14.0: 16,304 in all)");
     assert_eq(svara_is_err(spec2), 0, "control: the second analyze succeeds");
 
     # ================================================================
@@ -753,8 +771,8 @@ fn main() {
     # ================================================================
     # svara_sequence_render keeps about 127 bytes per output sample (hoosh's
     # filing). svara_sequence_render_into renders on the caller's context and
-    # computes its plan per event, so once the context has streamed a sequence as
-    # long, it keeps nothing.
+    # computes its plan per event, so once the context has streamed the same
+    # sequence, it keeps nothing.
     var st_sq = mk_seq(f64_div(F64_ONE, f64_from(10)), 0);
     var sctx = svara_synthctx_new(voice, SR);
     var s0 = alloc_used();
@@ -786,19 +804,24 @@ fn main() {
     # ================================================================
     test_group("3.8.3: a sample vec keeps the buffer it was rendered into");
     # ================================================================
-    # lib/vec.cyr cannot size a vec up front, and vec_push doubles from 16 and copies
-    # into a bump arena that never frees: a vec of n samples kept about twice its
-    # capacity, beside the buffer the samples were rendered into. svara_vec_adopt
-    # hands vec_new_a an Allocator that answers with that buffer.
+    # vec_push doubles from 16 and copies, so a vec of n samples kept up to twice the
+    # room, beside the buffer the samples were rendered into. svara_vec_adopt gives the
+    # vec that buffer (vec_from_buf; an Allocator of svara's own through 3.14.0, when
+    # the buffer had to be a power of two).
+    assert_eq(svara_vec_room_bytes(100), 800, "the room for 100 samples is 800 bytes");
     var ad = adopt_bytes(100, svara_vec_room_bytes(100));
     assert_eq(ad >= 0, 1, "control: an adopted vec holds the buffer's 100 samples, in order");
-    assert_eq(ad <= 128, 1, "adopting a vec's room keeps only the vec header and its Allocator");
-    var ad_short = adopt_bytes(100, 800);
-    assert_eq(ad_short >= 0, 1, "control: an adopted short buffer gives the same 100 samples");
-    assert_eq(ad_short >= 1024, 1,
-      "control: a buffer short of a vec's capacity is copied out of, so the measure sees it");
-    # A buffer shorter than the vec's capacity must never be grown into: the vec
-    # would take the bytes past it for its own.
+    assert_eq(ad <= 24, 1, "adopting a vec's room keeps only the vec's 24-byte header (3.14.0: 80)");
+    var ad_more = adopt_bytes(100, 1024);
+    assert_eq((ad_more >= 0) & (ad_more <= 24), 1, "and so does a buffer with room to spare");
+    # Called short by one sample: a vec over it would count a slot that is not its own.
+    var ad_short = adopt_bytes(100, 799);
+    assert_eq(ad_short >= 800, 1, "a buffer said to be shorter than its samples is copied");
+    var none = svara_vec_adopt(0, 0 - 1, 0);
+    vec_push(none, 7);
+    assert_eq((vec_len(none) == 1) & (vec_get(none, 0) == 7), 1,
+      "a count below 1 gives an empty vec that takes a push");
+    # A push past the end must never be written into the bytes behind the buffer.
     var short = alloc(800);
     var guard = alloc(256);   # room for the 28 pushes a mutant would write into it
     assert_eq(guard - short, 800, "control: the guard sits right after the 800-byte buffer");
@@ -807,7 +830,7 @@ fn main() {
     while (gi < 100) { store64(short + gi * 8, (gi * 3 + 1)); gi = gi + 1; }
     var sv = svara_vec_adopt(short, 100, 800);
     while (gi < 128) { vec_push(sv, (gi * 3 + 1)); gi = gi + 1; }
-    assert_eq(load64(guard), 0x5A5A5A5A5A5A5A5A, "pushing up to the vec's capacity never writes past a short buffer");
+    assert_eq(load64(guard), 0x5A5A5A5A5A5A5A5A, "pushing onto a full buffer never writes past it");
     var gbad = 0;
     gi = 0;
     while (gi < 128) { if (vec_get(sv, gi) != (gi * 3 + 1)) { gbad = gbad + 1; } gi = gi + 1; }
@@ -843,19 +866,39 @@ fn main() {
     while (gi < 40) { if (vec_get(av, gi) != (gi * 3 + 1)) { gbad = gbad + 1; } gi = gi + 1; }
     assert_eq(vec_len(av), 40, "the vec holds all 40 samples");
     assert_eq(gbad, 0, "in order, across both growths");
+    # Two samples past an expectation of 100: the buffer moves once, to 128 slots.
+    var hs = alloc(130 * 8);
+    gi = 0;
+    while (gi < 130) { store64(hs + gi * 8, gi * 3 + 1); gi = gi + 1; }
+    assert_eq(svara_samples_acc_init(&acc, 100), 0, "an accumulator for 100");
+    assert_eq(svara_samples_acc_append(&acc, hs, 100), 0, "filled exactly");
+    var hb0 = alloc_used();
+    var hg = svara_samples_acc_append(&acc, hs + 800, 1) + svara_samples_acc_append(&acc, hs + 808, 1);
+    assert_eq(hg, 0, "and two samples more");
+    assert_eq(alloc_used() - hb0, 1024, "move it once, to a buffer of 128");
+    # A write past the 128 would land in what is allocated next.
+    var hguard = alloc(64);
+    store64(hguard, 0x5A5A5A5A5A5A5A5A);
+    assert_eq(svara_samples_acc_append(&acc, hs + 816, 28), 0, "28 more pass its end");
+    assert_eq(load64(hguard), 0x5A5A5A5A5A5A5A5A, "and are not written there");
+    av = svara_samples_acc_vec(&acc);
+    gbad = 0;
+    gi = 0;
+    while (gi < 130) { if (vec_get(av, gi) != (gi * 3 + 1)) { gbad = gbad + 1; } gi = gi + 1; }
+    assert_eq((vec_len(av) == 130) & (gbad == 0), 1, "the vec holds all 130 in order");
     assert_eq(svara_samples_acc_init(&acc, 0), 0, "an accumulator with no expectation");
     assert_eq(vec_len(svara_samples_acc_vec(&acc)), 0, "gives an empty vec");
 
     # ================================================================
     test_group("3.8.3: each render keeps its samples about once");
     # ================================================================
-    # Bytes kept per output sample, against 3.8.2 on the same inputs. A vec room is
-    # at most twice its samples, so 16 bytes a sample is the most one copy can keep.
+    # Bytes kept per output sample, against earlier releases on the same inputs. One
+    # copy is 8 bytes a sample, and since 3.15.0 it has no spare room.
     var pa = alloc_used();
     var pv = svara_phoneme_synthesize(SVARA_PH_VOWEL_A, voice, SR, 0.1);
     var pb = (alloc_used() - pa) / vec_len(pv);
     assert_eq(pb >= 8, 1, "control: a phoneme keeps at least its samples");
-    assert_eq(pb < 20, 1, "phoneme_synthesize keeps under 20 bytes a sample (3.8.2: 38)");
+    assert_eq(pb < 10, 1, "phoneme_synthesize keeps under 10 bytes a sample (3.8.2: 38, 3.14.0: 15)");
     var sr_a = alloc_used();
     var sv2 = svara_sequence_render(st_sq, voice, SR);
     var sr_b = (alloc_used() - sr_a) / vec_len(sv2);
@@ -870,7 +913,7 @@ fn main() {
     var bn = vec_len(SvRenderOutput_samples(bo2));
     var bt_b = (alloc_used() - bt_a) / bn;
     assert_eq(bt_b >= 8, 1, "control: a warmed batch render keeps at least its samples");
-    assert_eq(bt_b < 16, 1, "a warmed batch render keeps under 16 bytes a sample (3.8.2: 21)");
+    assert_eq(bt_b < 10, 1, "a warmed batch render keeps under 10 bytes a sample (3.8.2: 21, 3.14.0: 10)");
     var pool = svara_pool_new(voice, SR);
     var pph = vec_new();
     vec_push(pph, SVARA_PH_VOWEL_A); vec_push(pph, SVARA_PH_FRIC_S); vec_push(pph, SVARA_PH_VOWEL_I);
@@ -881,7 +924,7 @@ fn main() {
     var q2 = svara_pool_render_batch(pool, pph, pdu, voice);
     var qb = (alloc_used() - qa) / vec_len(q2);
     assert_eq(qb >= 8, 1, "control: a warmed pool batch keeps at least its samples");
-    assert_eq(qb < 16, 1, "a warmed pool batch keeps under 16 bytes a sample (3.8.2: 21)");
+    assert_eq(qb < 10, 1, "a warmed pool batch keeps under 10 bytes a sample (3.8.2: 21, 3.14.0: 10)");
     # A render that fails at its first event sizes nothing for the events after it.
     var pbad = vec_new();
     vec_push(pbad, 0 - F64_ONE); vec_push(pbad, F64_ONE); vec_push(pbad, F64_ONE);
@@ -943,4 +986,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

@@ -21,8 +21,11 @@ below therefore needs the maintainer's yes, an ADR and a minor release. Agents j
 sound by numbers and write WAV files; listening is the maintainer's.
 
 **The three ways to render**, since most items touch them: *free* is
-`svara_sequence_render`; *stream* is `svara_sequence_render_into`, on a context, and
-`tests/stream.tcyr` holds it to *free* bit for bit; *planned* is
+`svara_sequence_render`; *stream* is `svara_sequence_render_into` and, at a speed,
+`svara_sequence_stream`, on a context. `tests/stream.tcyr` holds it bit for bit to
+`svara_seq_crossfade` over the phonemes that a second context renders, and its length to
+*free*'s; the samples of the two differ, since a context carries its source and its noise
+from one phoneme to the next. *planned* is
 `svara_sequence_render_planned`, one voice whose formants glide.
 
 Numbers marked 2026-12-22 were measured in scratch copies on a busy machine. They are
@@ -57,27 +60,29 @@ says, and a phoneme keeps its middle. Making the window smaller is not enough (s
   with them. Leave the public `svara_seq_crossfade` as it is.
 - Plosives place their closure and burst as fractions of the segment, so a longer
   segment moves the burst. Correct for it.
-- *Stream* must follow the same plan.
+- *Stream* must follow the same plan, at every speed.
 
 **First step.** A failing test in `tests/sequence.tcyr`: the rendered length equals the
 sum of `svara_seq_durations`, within one sample per event. Then change the callers of
-`svara_seq_crossfade_len`, which are `svara_seq_join` and `svara_seq_stream`, and the
+`svara_seq_crossfade_len`, which are `svara_seq_join` and `svara_seq_stream_at`, and the
 duration given to `svara_ph_synthesize_nasalized_raw`.
 
 **Done when** that test holds for every sequence in the suite, the five sentences land
-between 150 and 220 words a minute, and *stream* equals *free* bit for bit.
+between 150 and 220 words a minute, and *stream* still equals its reference bit for bit
+and *free* in length.
 
 **Needs** the maintainer's yes, an ADR that replaces part of
-[ADR-0004](../adr/0004-coarticulation-model.md) (it chose the crossfade and never says
-that it shortens speech), and a minor. Tell the consumers:
+[ADR-0004](../adr/0004-coarticulation-model.md) (it chose the crossfade, and since 3.15.0
+its consequences say that every crossfade shortens the speech), and a minor. Tell the consumers:
 
 - shabda's speaking rate and vansh's ear, which practises on this speech, have to be
   measured again.
 - dhvani (`src/voice_synth.cyr`) gets longer output.
 - **hoosh does not inherit the fix.** `src/lib/svara_local.cyr` there has its own copy
-  of the plan and the crossfade (`spk_plan_events_a`, `spk_xf_*`), and its tests hold
-  that copy equal to svara's, so they will fail. Its roadmap already plans to drop the
-  copy for `svara_sequence_render_into`. Change the two together.
+  of the plan and the loop (`spk_plan_events_a`, `spk_render_with`), and its tests hold
+  that copy equal to svara's, so they will fail. It needed the copy to speak at a speed
+  and to stop when the client goes, and `svara_sequence_stream` does both since 3.15.0.
+  Change the two together.
 
 **Source.** In a 2019 test a rule-based formant synthesiser gave 6.0 % wrong answers on
 word pairs where natural speech gave 2.6 % ([Malisz et
@@ -207,28 +212,6 @@ next consonant) comes from [a UCL course
 page](https://www.phon.ucl.ac.uk/courses/spsci/expphon/week2.php) that did not open, so
 it is not checked.
 
-### 6. Take two fixes that cyrius has shipped
-
-Both were blocked upstream. svara pins cyrius 6.7.18, and each needs only a newer pin.
-The bundled library sources were read on 2026-12-22; nothing was built.
-
-- [ ] **A vec sized up front.** Since 3.8.3 a sample vec adopts the buffer it was
-  rendered into, through an Allocator of svara's own (`svara_vec_adopt`). That costs a
-  buffer rounded up to a power of two, up to twice its samples, and 56 bytes of
-  Allocator and state for each vec. `vec_with_capacity`, `vec_from_buf` and
-  `vec_reserve_a` are in `lib/vec.cyr` since cyrius 6.7.21. Drop the Allocator and size
-  each buffer to its samples. Do not hand-build a vec header in svara. **Done when**
-  `tests/allocbudget.tcyr` holds a smaller budget and every value is the same bits.
-- [ ] **The JSON decoder that hung on a stray `}`** in a vec of structs. Fixed in cyrius
-  6.7.19. Run the repro of cyrius's issue
-  (`2026-11-07-derive-serialize-vec-struct-element-loop-hangs-on-stray-brace.md`)
-  against the new pin, and run the fuzz target once with `svara_validate_json`'s check
-  removed, to see that the decoder itself holds. Keep the check either way: it refuses
-  only text svara never writes.
-
-Since cyrius 6.7.23 a derived accessor also costs the same as a plain load, so read
-`benches/history.csv` again after the move.
-
 ## Waiting
 
 ### 3.x.x — SIMD
@@ -258,10 +241,6 @@ bank going from 10.5 to 3.2 ns per filter with `f64v256_*` in structure-of-array
 
 ### Asked for by other repositories
 
-- [ ] **An event constructor that takes an Allocator**, beside
-  `svara_phoneme_event_new`. shabda asked for it: it keeps a copy
-  (`_shabda_event_new_a`) so that a conversion stays inside the caller's arena. Small;
-  waits for the next release that touches `src/sequence.cyr`.
 - [ ] **A bundle with the phonemes only.** shabdakosh uses just the `SVARA_PH_*` numbers
   and the phoneme classes, and carries the whole synthesis bundle for them. Waits for
   shabdakosh and its consumers to want smaller programs.
@@ -271,17 +250,10 @@ bank going from 10.5 to 3.2 ns per filter with `f64v256_*` in structure-of-array
 
 ### ⛔ Blocked upstream
 
-- [ ] ⛔ **naad's per-sample biquad and noise.** `filter_biquad_process_sample` retires
-  about 335 instructions a sample and its block form's loop 195; white
-  `noise_next_sample` 240 against 130. svara calls both per sample, inside the tract's
-  feedback loop. Rebuilt in a scratch probe the way their block loops are written, they
-  left svara's output byte-identical and took the chain to 0.947x its instructions, the
-  glottal source to 0.911x. **Blocked on naad
-  `docs/development/issues/2026-11-16-per-sample-biquad-and-noise-cost-more-than-their-block-loops.md`**,
-  first on naad's roadmap. When it ships, bump naad and sweep. Do not carry svara's own
-  copies of naad's functions.
-- ⛔ **Codegen.** naad measured 9.5 ns against Rust's 2.8 on the same loop. It is the
-  largest single factor left, and it belongs to cyrius.
+- ⛔ **Codegen.** Waits for cyrius. naad's biquad in one loop takes 27.5 cycles a sample
+  on cyrius 6.7.24 against Rust's 12.0 on the same machine; it took 51.1 on 6.7.18. It is
+  the largest single factor left. cyrius 6.8.0 keeps float locals in registers across
+  statements, so measure again when the pin moves there.
 
 ## Looked at and not worth it
 
@@ -307,17 +279,3 @@ bank going from 10.5 to 3.2 ns per filter with `f64v256_*` in structure-of-array
 - **Non-American-English vowel targets.** The Hillenbrand data is US English, and other
   languages and dialects need their own
   ([ADR-0005](../adr/0005-formant-data-source.md)).
-
-## Small corrections to make
-
-- **shabda, not vansh, turns text into phonemes** and sets the speaking rate; vansh is a
-  talking program that uses shabda. Wrong in `docs/adr/0006-scope-boundaries.md` (the
-  table row and the consumer line), `CLAUDE.md` ("text→phoneme conversion (vansh)"),
-  `README.md` ("Consumers"), `docs/development/integration-guide.md` (the consumer
-  table) and `docs/architecture/overview.md` ("voice shell TTS/STT").
-- `docs/adr/0004-coarticulation-model.md`, "Consequences": say that every crossfade
-  shortens the speech, 2896 ms planned to 1270 ms rendered in the first sentence above.
-  The ADR for the timing fix can do this by replacing it.
-- `docs/development/state.md`, "Next", says that only SIMD and blocked work are left,
-  and "vansh has no repo here". Point it at this file. vansh has a repo and uses svara
-  3.14.0.

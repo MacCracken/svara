@@ -17,6 +17,9 @@
 #    has a fade-in that reaches back past the previous segment into the one before,
 #    which a stream holding back only the next crossfade would get wrong.
 # 5. What a later event would refuse is refused before any sample goes out.
+# 6. svara_sequence_stream (3.15.0, asked for by hoosh) is the same stream at a speed,
+#    which divides the durations and the transition window, and a negative answer from
+#    its sink ends it. svara_sequence_render_into goes on whatever its sink answers.
 
 include "lib/hisab.cyr"
 include "lib/goonj.cyr"
@@ -72,9 +75,9 @@ fn st_stream(seq, voice, sr) {
 # The reference: each event rendered on a second fresh context with the plan the
 # vec forms build (svara_seq_detect_clusters, svara_seq_durations,
 # svara_detect_nasalization), stress f0 written out here, and the event's tone,
-# then svara_seq_crossfade.
+# then svara_seq_crossfade. `speed` divides each duration and the transition window.
 #must_use
-fn st_reference(seq, voice, sr) {
+fn st_reference_at(seq, voice, sr, speed) {
     var ctx = svara_synthctx_new(voice, sr);
     var events = svara_sequence_events(seq);
     var n = vec_len(events);
@@ -88,8 +91,8 @@ fn st_reference(seq, voice, sr) {
         var st = SvPhonemeEvent_stress(e);
         if (st == SVARA_STRESS_PRIMARY) { SvVoiceProfile_set_base_f0(ev, f64_mul(SvVoiceProfile_base_f0(ev), 1.10)); }
         if (st == SVARA_STRESS_SECONDARY) { SvVoiceProfile_set_base_f0(ev, f64_mul(SvVoiceProfile_base_f0(ev), 1.05)); }
-        var cnt = svara_synthctx_synthesize_toned(ctx, SvPhonemeEvent_phoneme(e), ev, vec_get(durs, i), vec_get(nas, i),
-          SvPhonemeEvent_tone(e));
+        var cnt = svara_synthctx_synthesize_toned(ctx, SvPhonemeEvent_phoneme(e), ev, f64_div(vec_get(durs, i), speed),
+          vec_get(nas, i), SvPhonemeEvent_tone(e));
         if (svara_is_err(cnt) == 1) { return cnt; }
         var seg = vec_new();
         var b = svara_synthctx_buffer(ctx);
@@ -98,7 +101,7 @@ fn st_reference(seq, voice, sr) {
         vec_push(segs, seg);
         i = i + 1;
     }
-    var min_cf = svara_seq_min_crossfade(seq, sr);
+    var min_cf = svara_count_from_f64(f64_mul(f64_div(svara_sequence_transition_window(seq), speed), sr));
     var cfs = vec_new();
     i = 0;
     while (i < n - 1) {
@@ -107,6 +110,30 @@ fn st_reference(seq, voice, sr) {
         i = i + 1;
     }
     return svara_seq_crossfade(segs, cfs);
+}
+
+# The reference at the sequence's own pace.
+#must_use
+fn st_reference(seq, voice, sr) { return st_reference_at(seq, voice, sr, F64_ONE); }
+
+var ST_STOP_AT = 0;    # the call st_stop_sink answers -1 on, counting from 1
+var ST_ANSWER = 0;     # what it answers on every other call
+
+# st_sink with an answer: -1 on call ST_STOP_AT, ST_ANSWER on the others.
+fn st_stop_sink(user, samples, count) {
+    var r = st_sink(user, samples, count);
+    if (SINK_CALLS == ST_STOP_AT) { return 0 - 1; }
+    return ST_ANSWER;
+}
+
+# svara_sequence_stream into a fresh vec, on `ctx`. Leaves the return value in ST_RC.
+#must_use
+fn st_stream_at(seq, voice, ctx, speed) {
+    var got = vec_new();
+    SINK_CALLS = 0;
+    SINK_EMPTY = 0;
+    ST_RC = svara_sequence_stream(seq, voice, ctx, speed, &st_stop_sink, got);
+    return got;
 }
 
 # Number of slots where two vec<f64> differ in their raw bits, plus any length
@@ -247,6 +274,20 @@ svara_sequence_push(tiny, svara_phoneme_event_new(SVARA_PH_FRIC_S, 0.00001, U));
 svara_sequence_push(tiny, svara_phoneme_event_new(SVARA_PH_VOWEL_O, 0.1, U));
 assert_eq(st_diff(st_stream(tiny, male, SR), st_reference(tiny, male, SR)), 0,
   "an event too short for one sample, bit for bit");
+# The same event first, on a context with no buffer yet. By hand: two vowels of 3,969
+# samples, less the 2,205 of the window at each of the two joins.
+var first = svara_sequence_new();
+svara_sequence_push(first, svara_phoneme_event_new(SVARA_PH_FRIC_S, 0.00001, U));
+svara_sequence_push(first, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.1, U));
+svara_sequence_push(first, svara_phoneme_event_new(SVARA_PH_VOWEL_O, 0.1, U));
+var fgot = st_stream(first, male, SR);
+assert_eq(ST_RC, 3528, "a sequence that begins with one streams, 3,528 samples");
+assert_eq(st_diff(fgot, st_reference(first, male, SR)), 0, "bit for bit");
+var none_at_all = svara_sequence_new();
+svara_sequence_push(none_at_all, svara_phoneme_event_new(SVARA_PH_FRIC_S, 0.00001, U));
+var ngot = st_stream(none_at_all, male, SR);
+assert_eq(ST_RC, 0, "and one that holds nothing else is no error");
+assert_eq(SINK_CALLS, 0, "and calls no sink");
 
 # ================================================================
 test_group("forty events in a row");
@@ -282,6 +323,14 @@ svara_sequence_push(bad_d, svara_phoneme_event_new(SVARA_PH_VOWEL_A, f64_div(0, 
 var r2 = st_stream(bad_d, male, SR);
 assert_eq(ST_RC, SVARA_ERR_INVALID_DURATION, "a NaN last duration is refused");
 assert_eq(SINK_CALLS, 0, "before any sample");
+SvPhonemeEvent_set_duration(vec_get(svara_sequence_events(bad_d), NS), f64_neg(0.1));
+var r2n = st_stream(bad_d, male, SR);
+assert_eq(ST_RC, SVARA_ERR_INVALID_DURATION, "a negative last duration is refused");
+assert_eq(SINK_CALLS, 0, "before any sample");
+SvPhonemeEvent_set_duration(vec_get(svara_sequence_events(bad_d), NS), SV_POS_INF);
+var r2i = st_stream(bad_d, male, SR);
+assert_eq(ST_RC, SVARA_ERR_INVALID_DURATION, "an infinite last duration is refused");
+assert_eq(SINK_CALLS, 0, "before any sample");
 var high = svara_voice_with_f0(svara_voice_new_male(), f64_from(1900));
 var r3 = st_stream(sentence, high, SR);
 assert_eq(ST_RC, SVARA_ERR_INVALID_PITCH, "1900 Hz x1.10 under primary stress is refused");
@@ -304,5 +353,156 @@ assert_eq(svara_is_err(ST_RC), 0, "the toned sentence streams");
 assert_eq(st_diff(tgot, st_reference(tsent, male, SR)), 0, "it is the toned reference, bit for bit");
 assert_eq(st_diff(tgot, st_stream(sentence, male, SR)) > 1000, 1, "control: and not the untoned sentence");
 
+# ================================================================
+test_group("sequence_stream: a speed divides the durations and the window");
+# ================================================================
+var s1 = st_stream_at(sentence, male, svara_synthctx_new(male, SR), F64_ONE);
+assert_eq(ST_RC, vec_len(s1), "the return is the number of samples passed on");
+assert_eq(st_diff(s1, got), 0, "at 1.0 it is svara_sequence_render_into, bit for bit");
+var speeds = vec_new();
+vec_push(speeds, F64_TWO); vec_push(speeds, 0.5); vec_push(speeds, 1.3); vec_push(speeds, f64_from(4));
+vec_push(speeds, 0.25);
+var sp_bad = 0;
+k = 0;
+while (k < vec_len(speeds)) {
+    var sp = vec_get(speeds, k);
+    var sgot = st_stream_at(tsent, male, svara_synthctx_new(male, SR), sp);
+    if (ST_RC != vec_len(sgot)) { sp_bad = sp_bad + 1; }
+    sp_bad = sp_bad + st_diff(sgot, st_reference_at(tsent, male, SR, sp));
+    k = k + 1;
+}
+assert_eq(sp_bad, 0, "2, 0.5, 1.3, 4 and 0.25: the reference with its plan divided, bit for bit");
+# Without a window each crossfade is a share of the shorter of its two neighbours, so
+# the next event's length counts too, at the speed.
+SvPhonemeSequence_set_transition_window(tsent, 0);
+sp_bad = 0;
+k = 0;
+while (k < vec_len(speeds)) {
+    var sw = vec_get(speeds, k);
+    var wgot = st_stream_at(tsent, male, svara_synthctx_new(male, SR), sw);
+    if (ST_RC != vec_len(wgot)) { sp_bad = sp_bad + 1; }
+    sp_bad = sp_bad + st_diff(wgot, st_reference_at(tsent, male, SR, sw));
+    k = k + 1;
+}
+assert_eq(sp_bad, 0, "and with no window, where the lengths alone set the crossfades");
+# By hand: 0.1 s unstressed renders for 0.09 s, 3,969 samples at 44.1 kHz.
+var h1 = st_stream_at(one, male, svara_synthctx_new(male, SR), F64_ONE);
+assert_eq(vec_len(h1), 3969, "0.1 s unstressed at 1.0 is 3,969 samples");
+var h2 = st_stream_at(one, male, svara_synthctx_new(male, SR), F64_TWO);
+assert_eq(vec_len(h2), 1984, "at 2.0 half of that, 1,984");
+var h3 = st_stream_at(one, male, svara_synthctx_new(male, SR), 0.5);
+assert_eq(vec_len(h3), 7938, "and at 0.5 twice, 7,938");
+# The window's 50 ms is 2,205 samples, and 551 at speed 4. Undivided, it would lie over
+# whole phonemes at 4 and leave this sentence under a tenth of its length.
+assert_eq(svara_seq_min_crossfade(sentence, SR), 2205, "the default window is 2,205 samples");
+assert_eq(svara_seq_min_crossfade_at(sentence, SR, f64_from(4)), 551, "and 551 at speed 4");
+var s4 = st_stream_at(sentence, male, svara_synthctx_new(male, SR), f64_from(4));
+var off4 = vec_len(s4) * 4 - vec_len(s1);
+if (off4 < 0) { off4 = 0 - off4; }
+assert_eq(off4 < 8 * NS, 1, "four times the length at speed 4 is the length at 1.0, within 8 samples an event");
+
+# What a speed cannot make a duration of is refused, with nothing passed on.
+var empty_seq = svara_sequence_new();
+var badsp = vec_new();
+vec_push(badsp, 0); vec_push(badsp, f64_neg(0)); vec_push(badsp, f64_neg(F64_ONE)); vec_push(badsp, f64_div(0, 0));
+vec_push(badsp, SV_POS_INF); vec_push(badsp, SV_NEG_INF);
+var sp_ref = 0;
+var sp_calls = 0;
+k = 0;
+while (k < vec_len(badsp)) {
+    var none = st_stream_at(sentence, male, ctx0, vec_get(badsp, k));
+    if (ST_RC == SVARA_ERR_INVALID_DURATION) { sp_ref = sp_ref + 1; }
+    sp_calls = sp_calls + SINK_CALLS;
+    k = k + 1;
+}
+assert_eq(sp_ref, 6, "0, -0, -1, NaN and both infinities are SVARA_ERR_INVALID_DURATION");
+assert_eq(sp_calls, 0, "before any sample");
+# Two negatives make a positive: durations of -0.1 s at speed -1 would divide to 0.1 s.
+var neg = svara_sequence_new();
+k = 0;
+while (k < 3) {
+    svara_sequence_push(neg, svara_phoneme_event_new(SVARA_PH_VOWEL_A, f64_neg(0.1), U));
+    k = k + 1;
+}
+var nneg = st_stream_at(neg, male, ctx0, f64_neg(F64_ONE));
+assert_eq(ST_RC, SVARA_ERR_INVALID_DURATION, "negative durations at speed -1 are refused");
+assert_eq(SINK_CALLS, 0, "before any sample");
+var npos = st_stream_at(neg, male, ctx0, F64_ONE);
+assert_eq(ST_RC, SVARA_ERR_INVALID_DURATION, "and at speed 1");
+assert_eq(SINK_CALLS, 0, "before any sample");
+sp_ref = 0;
+k = 0;
+while (k < vec_len(badsp)) {
+    var ne = svara_sequence_stream(empty_seq, male, ctx0, vec_get(badsp, k), &st_stop_sink, 0);
+    if (ne == SVARA_ERR_INVALID_DURATION) { sp_ref = sp_ref + 1; }
+    k = k + 1;
+}
+assert_eq(sp_ref, 6, "a sequence of no events refuses the same six speeds");
+var slow = st_stream_at(sentence, male, ctx0, 0.000000001);
+assert_eq(ST_RC, SVARA_ERR_COMPUTATION, "a speed that makes an event longer than half SV_MAX_SAMPLES is refused");
+assert_eq(SINK_CALLS, 0, "before any sample too");
+assert_eq(svara_sequence_stream(sentence, male, ctx0, F64_ONE, 0, 0), SVARA_ERR_COMPUTATION, "a null sink is refused");
+var cse = svara_synthctx_new(male, SR);
+var a_se = alloc_used();
+assert_eq(svara_sequence_stream(empty_seq, male, cse, F64_ONE, &st_stop_sink, 0), 0, "an empty sequence is no error");
+assert_eq(alloc_used() - a_se, 0, "and takes nothing, not even from a new context");
+
+# ================================================================
+test_group("sequence_stream: a negative answer from the sink ends it");
+# ================================================================
+var whole_calls = 0;
+var full = st_stream_at(sentence, male, svara_synthctx_new(male, SR), F64_ONE);
+whole_calls = SINK_CALLS;
+assert_eq(whole_calls > 5, 1, "control: the whole sentence takes over five calls");
+ST_STOP_AT = 3;
+var sctx = svara_synthctx_new(male, SR);
+var part = st_stream_at(sentence, male, sctx, F64_ONE);
+assert_eq(ST_RC, SVARA_ERR_STOPPED, "stopped on the third call, it says so");
+assert_eq(SINK_CALLS, 3, "and calls the sink no more");
+var pre = 0;
+k = 0;
+while (k < vec_len(part)) {
+    if (vec_get(part, k) != vec_get(full, k)) { pre = pre + 1; }
+    k = k + 1;
+}
+assert_eq((vec_len(part) > 0) & (vec_len(part) < vec_len(full)), 1, "it passed on a part");
+assert_eq(pre, 0, "which is the beginning of the whole, bit for bit");
+# Reset, the same context speaks the whole sentence as a new one does.
+ST_STOP_AT = 0;
+assert_eq(svara_synthctx_reset(sctx, male, SR), SVARA_ERR_NONE, "a context stopped half way resets");
+assert_eq(st_diff(st_stream_at(sentence, male, sctx, F64_ONE), full), 0, "and gives the whole sentence");
+# No event after the one it stopped in is synthesized: the source's rng stands where one
+# vowel leaves it.
+var three = svara_sequence_new();
+svara_sequence_push(three, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.2, U));
+svara_sequence_push(three, svara_phoneme_event_new(SVARA_PH_VOWEL_I, 0.2, U));
+svara_sequence_push(three, svara_phoneme_event_new(SVARA_PH_VOWEL_O, 0.2, U));
+ST_STOP_AT = 1;
+var c3 = svara_synthctx_new(male, SR);
+var p3 = st_stream_at(three, male, c3, F64_ONE);
+assert_eq(ST_RC, SVARA_ERR_STOPPED, "stopped after the first of three vowels");
+var c1 = svara_synthctx_new(male, SR);
+var n1 = svara_synthctx_synthesize(c1, SVARA_PH_VOWEL_A, male, f64_mul(0.2, 0.9), 0);
+var rng3 = SvGlottalSource_rng(SvSynthCtx_glottal(c3));
+var rng1 = SvGlottalSource_rng(SvSynthCtx_glottal(c1));
+assert_eq(SvRng_state(rng3), SvRng_state(rng1), "the source has voiced one vowel");
+# The last block counts too.
+var last = st_stream_at(one, male, svara_synthctx_new(male, SR), F64_ONE);
+assert_eq(ST_RC, SVARA_ERR_STOPPED, "a stop on the only block is a stop");
+assert_eq(vec_len(last), 3969, "though the sink has had every sample");
+# Only a negative answer stops.
+ST_STOP_AT = 0;
+ST_ANSWER = 7;
+assert_eq(st_diff(st_stream_at(sentence, male, svara_synthctx_new(male, SR), F64_ONE), full), 0,
+  "a positive answer is ignored");
+ST_ANSWER = 0 - 1;
+var ri = vec_new();
+SINK_CALLS = 0;
+assert_eq(svara_sequence_render_into(sentence, male, svara_synthctx_new(male, SR), &st_stop_sink, ri), vec_len(full),
+  "render_into goes on through a sink that answers -1 to every block");
+assert_eq(SINK_CALLS, whole_calls, "all the way");
+assert_eq(svara_err_name(SVARA_ERR_STOPPED), svara_err_name(0 - 7), "control: SVARA_ERR_STOPPED is -7");
+assert_eq(streq(svara_err_name(SVARA_ERR_STOPPED), "stopped by the sink"), 1, "and has its own name");
+
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

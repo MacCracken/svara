@@ -1481,4 +1481,4 @@ assert_eq(SvGlottalSource_breathiness(SvSynthCtx_glottal(cpl)), SvVoiceProfile_b
   "after a voiced plosive the context's source has the voice's breathiness again");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

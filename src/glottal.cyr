@@ -9,10 +9,12 @@
 # vibrato_phase field is dropped (naad-backend uses the Lfo).
 #
 # Requires (from the build/test unit, in order): stdlib alloc/vec/math/ganita,
-# hisab, goonj, naad (noise_new/noise_next_sample/NOISE_WHITE, modulation_lfo_new/
-# modulation_lfo_next_value/modulation_lfo_set_frequency/Lfo_set_depth/
-# MODULATION_LFO_SINE), error.cyr, rng.cyr. A GlottalSource serializes through
-# SvGlottalState (docs/adr/0002-serialization-boundary.md).
+# hisab (calc_monotone_cubic_checked), goonj, naad (noise_new/noise_next_sample/
+# NOISE_WHITE, modulation_lfo_new/modulation_lfo_next_value/
+# modulation_lfo_set_frequency/MODULATION_LFO_SINE, MODULATION_SH_SEED/
+# xorshift32_signed_f32, naad_is_err, the NoiseGenerator and Lfo accessors),
+# error.cyr, rng.cyr. A GlottalSource serializes through SvGlottalState
+# (docs/adr/0002-serialization-boundary.md).
 
 # Glottal pulse models (was `enum GlottalModel`).
 var SVARA_GLOTTAL_ROSENBERG = 0;
@@ -47,6 +49,7 @@ var SV_G_LN10_OVER_10 = 0x3FCD791C5F888823;   # ln(10) / 10 = 0.2302585092994046
 # scale is part of the RMS. Other vowels move by a few dB either way.
 var SV_G_ROSENBERG_GAIN = 0x401C85755B31F2F0;
 var SV_G_TL_HZ = 0x40A7700000000000;          # 3000.0, where Klatt's TL is read
+var SV_G_NOISE_SEED = 42;                     # the aspiration noise's seed (naad's NoiseGenerator)
 
 # GlottalSource -- selectable-model excitation generator (naad-backend layout).
 #derive(accessors)
@@ -62,41 +65,42 @@ struct SvGlottalSource {
 }
 
 # The offsets of the SvGlottalSource fields the per-sample code reads and writes (3.8.5).
-# On cyrius 6.7.18 a derived accessor retires 2 instructions more than load64, or 6
-# more than store64, so the per-sample code uses these; everything else keeps the
-# accessors. A test pins each offset to the accessor it stands for.
-const SV_GS_MODEL = 0;
-const SV_GS_LF_TA = 16;
-const SV_GS_LF_TE = 24;
-const SV_GS_LF_EE = 32;
-const SV_GS_F0 = 40;
-const SV_GS_SAMPLE_RATE = 48;
-const SV_GS_OPEN_QUOTIENT = 56;
-const SV_GS_SPEED_QUOTIENT = 64;
-const SV_GS_SPECTRAL_TILT = 72;
-const SV_GS_JITTER = 80;
-const SV_GS_SHIMMER = 88;
-const SV_GS_BREATHINESS = 96;
-const SV_GS_DIPLOPHONIA = 104;
-const SV_GS_DIPLO_PHASE = 112;
-const SV_GS_VIBRATO_RATE = 120;
-const SV_GS_VIBRATO_DEPTH = 128;
-const SV_GS_TILT_STATE = 136;
-const SV_GS_PHASE = 144;
-const SV_GS_CURRENT_PERIOD = 152;
-const SV_GS_CURRENT_AMPLITUDE = 160;
-const SV_GS_RNG = 168;
-const SV_GS_ASPIRATION_NOISE = 176;
-const SV_GS_VIBRATO_LFO = 184;
-const SV_GS_TILT_ALPHA = 192;
-const SV_GS_TILT_ALPHA_TILT = 200;
-const SV_GS_TILT_ALPHA_RATE = 208;
-const SV_GS_TONE_N = 216;
-const SV_GS_TONE_BASE = 224;
-const SV_GS_TONE_SPAN = 232;
-const SV_GS_TONE_POS = 240;
-const SV_GS_TONE_XS = 248;
-const SV_GS_TONE_YS = 256;
+# Through cyrius 6.7.22 a derived accessor retired 2 to 6 instructions more than a
+# plain load or store, so the per-sample code used these. From 6.7.23 it costs the
+# same, so new code can use either. The compiler supplies each offset (3.15.0), and a
+# test pins it to the accessor it stands for.
+const SV_GS_MODEL = offsetof(SvGlottalSource, model);
+const SV_GS_LF_TA = offsetof(SvGlottalSource, lf_ta);
+const SV_GS_LF_TE = offsetof(SvGlottalSource, lf_te);
+const SV_GS_LF_EE = offsetof(SvGlottalSource, lf_ee);
+const SV_GS_F0 = offsetof(SvGlottalSource, f0);
+const SV_GS_SAMPLE_RATE = offsetof(SvGlottalSource, sample_rate);
+const SV_GS_OPEN_QUOTIENT = offsetof(SvGlottalSource, open_quotient);
+const SV_GS_SPEED_QUOTIENT = offsetof(SvGlottalSource, speed_quotient);
+const SV_GS_SPECTRAL_TILT = offsetof(SvGlottalSource, spectral_tilt);
+const SV_GS_JITTER = offsetof(SvGlottalSource, jitter);
+const SV_GS_SHIMMER = offsetof(SvGlottalSource, shimmer);
+const SV_GS_BREATHINESS = offsetof(SvGlottalSource, breathiness);
+const SV_GS_DIPLOPHONIA = offsetof(SvGlottalSource, diplophonia);
+const SV_GS_DIPLO_PHASE = offsetof(SvGlottalSource, diplo_phase);
+const SV_GS_VIBRATO_RATE = offsetof(SvGlottalSource, vibrato_rate);
+const SV_GS_VIBRATO_DEPTH = offsetof(SvGlottalSource, vibrato_depth);
+const SV_GS_TILT_STATE = offsetof(SvGlottalSource, tilt_state);
+const SV_GS_PHASE = offsetof(SvGlottalSource, phase);
+const SV_GS_CURRENT_PERIOD = offsetof(SvGlottalSource, current_period);
+const SV_GS_CURRENT_AMPLITUDE = offsetof(SvGlottalSource, current_amplitude);
+const SV_GS_RNG = offsetof(SvGlottalSource, rng);
+const SV_GS_ASPIRATION_NOISE = offsetof(SvGlottalSource, aspiration_noise);
+const SV_GS_VIBRATO_LFO = offsetof(SvGlottalSource, vibrato_lfo);
+const SV_GS_TILT_ALPHA = offsetof(SvGlottalSource, tilt_alpha);
+const SV_GS_TILT_ALPHA_TILT = offsetof(SvGlottalSource, tilt_alpha_tilt);
+const SV_GS_TILT_ALPHA_RATE = offsetof(SvGlottalSource, tilt_alpha_rate);
+const SV_GS_TONE_N = offsetof(SvGlottalSource, tone_n);
+const SV_GS_TONE_BASE = offsetof(SvGlottalSource, tone_base);
+const SV_GS_TONE_SPAN = offsetof(SvGlottalSource, tone_span);
+const SV_GS_TONE_POS = offsetof(SvGlottalSource, tone_pos);
+const SV_GS_TONE_XS = offsetof(SvGlottalSource, tone_xs);
+const SV_GS_TONE_YS = offsetof(SvGlottalSource, tone_ys);
 
 # lf_params_from_rd -- derive LF (ta, te, ee) from Rd; writes 3 f64 slots.
 # rd clamped to [0.3, 2.7]. Fant (1995) simplified mapping.
@@ -148,6 +152,30 @@ fn svara_glottal_new(f0, sample_rate) {
     if (svara_is_finite(sample_rate) == 0) { return SVARA_ERR_INVALID_FORMANT; }
 
     var self = alloc(sizeof(SvGlottalSource));
+    svara_glottal_defaults(self, f0, sample_rate);
+    SvGlottalSource_set_tone_xs(self, 0);
+    SvGlottalSource_set_tone_ys(self, 0);
+    SvGlottalSource_set_rng(self, svara_rng_new(SVARA_RNG_DEFAULT_SEED));
+    # From naad 2.3.4 both constructors return NAAD_ERR_ALLOCATION (-6) for a
+    # refused allocation (naad ADR-0010). Kept as a handle, that code built a
+    # source that looked whole and faulted at first use: a refused noise
+    # allocation at 0xfffffffffffffffa on the first sample, away from the null
+    # page where ADR-0009 says every other refusal in svara stops. The sample
+    # rate was validated above, so a refused allocation is the only error left.
+    # [measured: tests/allocrefused.tcyr; gdb si_addr on the unfixed tree]
+    var nz = noise_new(NOISE_WHITE, SV_G_NOISE_SEED);
+    if (naad_is_err(nz) == 1) { return svara_map_naad_error(nz); }
+    var lf = modulation_lfo_new(MODULATION_LFO_SINE, SV_G_0_001, sample_rate);
+    if (naad_is_err(lf) == 1) { return svara_map_naad_error(lf); }
+    SvGlottalSource_set_aspiration_noise(self, nz);
+    SvGlottalSource_set_vibrato_lfo(self, lf);
+    return self;
+}
+
+# defaults -- every field of a new source but the ones that own memory: the three
+# generators and the two tone buffers. The one place the defaults are written, for
+# svara_glottal_new and svara_glottal_restart.
+fn svara_glottal_defaults(self, f0, sample_rate) {
     SvGlottalSource_set_model(self, SVARA_GLOTTAL_ROSENBERG);
     SvGlottalSource_set_rd(self, F64_ONE);
     svara_glottal_apply_rd(self, F64_ONE);
@@ -171,26 +199,34 @@ fn svara_glottal_new(f0, sample_rate) {
     SvGlottalSource_set_tone_base(self, 0);
     SvGlottalSource_set_tone_span(self, 0);
     SvGlottalSource_set_tone_pos(self, 0);
-    SvGlottalSource_set_tone_xs(self, 0);
-    SvGlottalSource_set_tone_ys(self, 0);
     SvGlottalSource_set_phase(self, 0);
     SvGlottalSource_set_current_period(self, f64_div(sample_rate, f0));
     SvGlottalSource_set_current_amplitude(self, F64_ONE);
-    SvGlottalSource_set_rng(self, svara_rng_new(SVARA_RNG_DEFAULT_SEED));
-    # From naad 2.3.4 both constructors return NAAD_ERR_ALLOCATION (-6) for a
-    # refused allocation (naad ADR-0010). Kept as a handle, that code built a
-    # source that looked whole and faulted at first use: a refused noise
-    # allocation at 0xfffffffffffffffa on the first sample, away from the null
-    # page where ADR-0009 says every other refusal in svara stops. The sample
-    # rate was validated above, so a refused allocation is the only error left.
-    # [measured: tests/allocrefused.tcyr; gdb si_addr on the unfixed tree]
-    var nz = noise_new(NOISE_WHITE, 42);
-    if (naad_is_err(nz) == 1) { return svara_map_naad_error(nz); }
-    var lf = modulation_lfo_new(MODULATION_LFO_SINE, SV_G_0_001, sample_rate);
-    if (naad_is_err(lf) == 1) { return svara_map_naad_error(lf); }
-    SvGlottalSource_set_aspiration_noise(self, nz);
-    SvGlottalSource_set_vibrato_lfo(self, lf);
-    return self;
+    return 0;
+}
+
+# restart -- put a source where svara_glottal_new(f0, its own sample rate) starts one,
+# in the storage it has (3.15.0): its settings, its phase, its generators and any tone
+# it carried. Allocates nothing. Returns SVARA_ERR_NONE, or SVARA_ERR_INVALID_PITCH
+# with the source unchanged for an f0 outside [20, 2000] Hz.
+#
+# naad has no reset for its two generators, so their state is written here, as
+# svara_glottal_restore writes it: a white NoiseGenerator is its PRNG cell, and an Lfo
+# its phase, sample-and-hold value and PRNG cell beside its two settings.
+# tests/reset.tcyr compares the whole saved state with a new source's.
+#must_use
+fn svara_glottal_restart(self, f0) {
+    if (svara_f0_in_range(f0) == 0) { return SVARA_ERR_INVALID_PITCH; }
+    svara_glottal_defaults(self, f0, SvGlottalSource_sample_rate(self));
+    svara_rng_reseed(SvGlottalSource_rng(self), SVARA_RNG_DEFAULT_SEED);
+    store64(NoiseGenerator_rng(SvGlottalSource_aspiration_noise(self)), SV_G_NOISE_SEED);
+    var lf = SvGlottalSource_vibrato_lfo(self);
+    modulation_lfo_set_frequency(lf, SV_G_0_001);
+    Lfo_set_depth(lf, F64_ONE);
+    Lfo_set_phase(lf, 0);
+    store64(Lfo_rng(lf), MODULATION_SH_SEED);
+    Lfo_set_sh_value(lf, xorshift32_signed_f32(Lfo_rng(lf)));
+    return SVARA_ERR_NONE;
 }
 
 # ================================================================

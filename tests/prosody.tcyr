@@ -297,4 +297,4 @@ while (tw_i < 8820) {
 assert_eq(tw_same, 0, "SVARA_TONE_NONE clears a tone: the source matches an untoned one");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

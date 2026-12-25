@@ -175,4 +175,4 @@ assert_eq(f64_lt(eo_norm, eo_loud), 1, "normal effort is below loud");
 assert_eq(f64_gt(eo_norm, eo_soft), 1, "normal effort is above soft");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

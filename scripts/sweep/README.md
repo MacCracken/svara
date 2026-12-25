@@ -11,7 +11,15 @@ scripts/sweep/compare.py 3.6.1
 scripts/sweep/compare.py 3.6.1 --only values,json
 ```
 
+```bash
+scripts/sweep/compare.py 3.6.1 --aarch64
+```
+
 It exits 1 if a difference is of a kind rounding cannot explain.
+
+**Both architectures.** With `--aarch64` it builds both trees for aarch64 and runs them
+under `qemu-aarch64`, without the counters, which qemu cannot give. A toolchain can
+change a result there and none on x86_64: cyrius 6.7.21 did, with `f64_exp`.
 
 | Check | What it compares |
 |---|---|

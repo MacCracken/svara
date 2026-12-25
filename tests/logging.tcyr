@@ -4,7 +4,7 @@
 # on by the ordinary runner. ./scripts/check-logging.sh builds and runs it both
 # ways, and CI calls that. Under `cyrius tests tests` only the OFF half runs,
 # which is still worth having: it is what proves the `#ifdef` blocks threaded
-# through the five instrumented entry points did not change their behaviour.
+# through the six instrumented entry points did not change their behaviour.
 #
 # Include order: sakshi (LOGGING only) -> hisab -> goonj -> naad -> error ->
 # logging -> ... -> render.
@@ -53,6 +53,9 @@ fn lg_sink(user, samples, count) {
     return 0;
 }
 
+# A sink that ends svara_sequence_stream on its first block.
+fn lg_stop(user, samples, count) { return 0 - 1; }
+
 # Test entry point — runs this file's suite and returns the assert summary.
 fn main() {
     alloc_init();
@@ -61,7 +64,7 @@ fn main() {
     # ================================================================
     test_group("instrumented entry points behave identically either way");
     # ================================================================
-    # These five carry #ifdef blocks through their return paths. Run each in
+    # These six carry #ifdef blocks through their return paths. Run each in
     # whichever mode this binary was built in and assert the ordinary contract.
     var seq = lg_seq(voice);
     var audio = svara_sequence_render(seq, voice, SR);
@@ -94,6 +97,13 @@ fn main() {
     assert_eq(sn > 0, 1, "sequence_render_into streams");
     assert_eq(sn, LG_STREAMED, "and returns what it passed on");
     assert_eq(sn, vec_len(audio), "as long as sequence_render's");
+    LG_STREAMED = 0;
+    assert_eq(svara_sequence_stream(lg_seq(voice), voice, sctx, F64_ONE, &lg_sink, 0), sn, "sequence_stream streams");
+    assert_eq(LG_STREAMED, sn, "as much");
+    assert_eq(svara_sequence_stream(lg_seq(voice), voice, sctx, F64_ONE, &lg_stop, 0), SVARA_ERR_STOPPED,
+      "and stops for its sink");
+    assert_eq(svara_sequence_stream(lg_seq(voice), voice, sctx, 0, &lg_sink, 0), SVARA_ERR_INVALID_DURATION,
+      "and refuses a speed of 0");
 
     #ifndef LOGGING
     # ================================================================
@@ -216,6 +226,21 @@ fn main() {
     assert_eq(svara_sequence_render_into(lg_seq(voice), bad_voice, c3, &lg_sink, 0), SVARA_ERR_INVALID_PITCH,
       "control: sequence_render_into refuses the bad voice");
     assert_eq(svara_span_depth(), 0, "sequence_render_into's error exit unwinds too");
+    assert_eq(svara_sequence_stream(lg_seq(voice), bad_voice, c3, F64_ONE, &lg_sink, 0), SVARA_ERR_INVALID_PITCH,
+      "control: sequence_stream refuses the bad voice");
+    assert_eq(svara_span_depth(), 0, "and unwinds");
+    # A sink that has had enough is no error: one line at debug, none at error.
+    sakshi_ring_clear();
+    assert_eq(svara_sequence_stream(lg_seq(voice), voice, c3, F64_ONE, &lg_stop, 0), SVARA_ERR_STOPPED,
+      "control: stopped at debug");
+    var stop_debug = sakshi_ring_event_count();
+    assert_eq(svara_span_depth(), 0, "a stopped stream leaves the span stack balanced");
+    var quiet = svara_log_init_with_level("error");
+    sakshi_ring_clear();
+    assert_eq(svara_sequence_stream(lg_seq(voice), voice, c3, F64_ONE, &lg_stop, 0), SVARA_ERR_STOPPED,
+      "control: stopped at error");
+    assert_eq(stop_debug - sakshi_ring_event_count(), 1, "the stop is one line at debug, and none at error");
+    quiet = svara_log_init_with_level("debug");
 
     # Run enough failures to overflow a 16-deep stack if any of them leaked.
     var li = 0;
@@ -255,4 +280,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

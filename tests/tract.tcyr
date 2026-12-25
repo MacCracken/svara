@@ -120,7 +120,7 @@ SvVocalTract_set_quality(pin_vt, 1010);
 SvVocalTract_set_sample_rate(pin_vt, 1011);
 SvVocalTract_set_formants(pin_vt, 1012);
 SvVocalTract_set_nasal_place(pin_vt, 1013);
-SvVocalTract_set_target_scratch(pin_vt, 1014);
+SvVocalTract_set_formant_slots(pin_vt, 1014);
 SvVocalTract_set_qflags(pin_vt, 1015);
 var pin_vt_bad = 0;
 if (load64(pin_vt + SV_VT_FILTER) != 1000) { pin_vt_bad = pin_vt_bad + 1; }
@@ -213,5 +213,118 @@ var rgf = svara_glottal_new(f64_from(120), SR);
 var rgs = svara_glottal_new(f64_from(120), SR);
 assert_eq(rt_pair(rt_fresh, rgf, rt_set, rgs, 500), 0, "on a fresh tract a retarget builds, as the setter does");
 
+# ================================================================
+test_group("3.15.0: the formant record changes its length in place");
+# ================================================================
+# n formants at hz, hz + 600, .., each 90 Hz wide at half amplitude.
+#must_use
+fn fr_vec(hz, n) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) { vec_push(v, svara_formant_new(f64_from(hz + i * 600), f64_from(90), F64_HALF)); i = i + 1; }
+    return v;
+}
+# Values of `v` that are not fr_vec(hz, n)'s, or 100 when it is not n long.
+#must_use
+fn fr_bad(v, hz, n) {
+    if (vec_len(v) != n) { return 100; }
+    var bad = 0;
+    var i = 0;
+    while (i < n) {
+        var f = vec_get(v, i);
+        if (f64_eq(SvFormant_frequency(f), f64_from(hz + i * 600)) == 0) { bad = bad + 1; }
+        if (f64_eq(SvFormant_bandwidth(f), f64_from(90)) == 0) { bad = bad + 1; }
+        if (f64_eq(SvFormant_amplitude(f), F64_HALF) == 0) { bad = bad + 1; }
+        i = i + 1;
+    }
+    return bad;
+}
+# Of 300 samples, those that differ between the tract `t` and a tract on `filter`, a
+# filter that svara_formant_filter_new built for the comparison.
+#must_use
+fn fr_sound(t, filter) {
+    var u = svara_tract_new(SR);
+    SvVocalTract_set_filter(u, filter);
+    svara_tract_reset(t);
+    return rt_pair(t, svara_glottal_new(f64_from(120), SR), u, svara_glottal_new(f64_from(120), SR), 300);
+}
+var fr_t = svara_tract_new(SR);
+var fr_lens = vec_new();
+vec_push(fr_lens, 8); vec_push(fr_lens, 1); vec_push(fr_lens, 6); vec_push(fr_lens, 3);
+vec_push(fr_lens, 5); vec_push(fr_lens, 2); vec_push(fr_lens, 7); vec_push(fr_lens, 4);
+var fr_vals = 0;
+var fr_wrong = 0;
+var fr_first = 0;
+var fr_later = 0;
+var fr_k = 0;
+while (fr_k < 16) {
+    var fr_n = vec_get(fr_lens, fr_k % 8);
+    var fr_f = fr_vec(400 + fr_k, fr_n);
+    var fr_a = alloc_used();
+    if (svara_tract_set_formants(fr_t, fr_f) != SVARA_ERR_NONE) { fr_vals = fr_vals + 1; }
+    if (fr_k == 0) { fr_first = alloc_used() - fr_a; }
+    else { fr_later = fr_later + alloc_used() - fr_a; }
+    fr_vals = fr_vals + fr_bad(SvVocalTract_formants(fr_t), 400 + fr_k, fr_n);
+    fr_wrong = fr_wrong + fr_sound(fr_t, svara_formant_filter_new(fr_f, SR));
+    fr_k = fr_k + 1;
+}
+assert_eq(fr_vals, 0, "sixteen changes among 1 to 8 formants, each recorded value for value");
+assert_eq(fr_wrong, 0, "and each heard as a filter built for those formants");
+assert_eq(fr_first > 0, 1, "control: the first change of length takes memory");
+assert_eq(fr_later, 0, "and the fifteen after it take none");
+# A vowel after eight formants, and one formant after a vowel.
+var fr_rc = svara_tract_set_formants(fr_t, fr_vec(400, 8));
+var fr_va = alloc_used();
+fr_rc = fr_rc + svara_tract_set_vowel(fr_t, SVARA_VOWEL_A);
+assert_eq(fr_rc, 0, "control: eight formants and /a/ are accepted");
+assert_eq(alloc_used() - fr_va, 80, "a vowel after eight formants takes its target's 80 bytes alone");
+assert_eq(fr_sound(fr_t, svara_formant_filter_new(svara_vowel_target_to_formants(rt_a), SR)), 0, "and is /a/");
+# Formants of the tract's own, in another order and moved up by one.
+fr_rc = svara_tract_set_formants(fr_t, fr_vec(400, 5));
+var fr_own = SvVocalTract_formants(fr_t);
+var fr_rev = vec_new();
+fr_k = 4;
+while (fr_k >= 0) { vec_push(fr_rev, vec_get(fr_own, fr_k)); fr_k = fr_k - 1; }
+assert_eq(svara_tract_set_formants(fr_t, fr_rev), SVARA_ERR_NONE, "a tract takes its own formants turned round");
+fr_own = SvVocalTract_formants(fr_t);
+var fr_hz = 0;
+fr_k = 0;
+while (fr_k < 5) {
+    if (f64_eq(SvFormant_frequency(vec_get(fr_own, fr_k)), f64_from(2800 - fr_k * 600)) == 0) { fr_hz = fr_hz + 1; }
+    fr_k = fr_k + 1;
+}
+assert_eq(fr_hz, 0, "2800, 2200, 1600, 1000 and 400 Hz");
+fr_rc = svara_tract_set_formants(fr_t, fr_vec(1000, 3));
+fr_own = SvVocalTract_formants(fr_t);
+var fr_up = fr_vec(400, 1);
+vec_push(fr_up, vec_get(fr_own, 0)); vec_push(fr_up, vec_get(fr_own, 1)); vec_push(fr_up, vec_get(fr_own, 2));
+assert_eq(svara_tract_set_formants(fr_t, fr_up), SVARA_ERR_NONE, "and its own three behind a new one");
+assert_eq(fr_bad(SvVocalTract_formants(fr_t), 400, 4), 0, "400, 1000, 1600 and 2200 Hz");
+# Where the rate cannot hold the schwa, the one formant the Rust falls back on, 500 Hz,
+# 100 Hz wide, at 1 (rust-old/src/tract.rs:197 at tag 3.6.5).
+#must_use
+fn fr_fallback(t) {
+    var v = SvVocalTract_formants(t);
+    if (vec_len(v) != 1) { return 0; }
+    var f = vec_get(v, 0);
+    return (f64_eq(SvFormant_frequency(f), f64_from(500)) == 1)
+    & (f64_eq(SvFormant_bandwidth(f), f64_from(100)) == 1) & (f64_eq(SvFormant_amplitude(f), F64_ONE) == 1);
+}
+var fr_low = svara_tract_new(f64_from(7200));
+assert_eq(fr_fallback(fr_low), 1, "a tract at 7,200 Hz starts on 500 Hz, 100 Hz wide, at 1");
+fr_rc = svara_tract_set_formants(fr_low, fr_vec(400, 5));
+assert_eq(fr_fallback(fr_low), 0, "control: five formants put it off that");
+fr_rc = fr_rc + svara_tract_restart(fr_low);
+assert_eq(fr_rc, 0, "control: the five and the restart are accepted");
+assert_eq(fr_fallback(fr_low), 1, "and a restart puts it back");
+# What is refused leaves the four in place.
+assert_eq(svara_tract_set_formants(fr_t, fr_vec(400, 9)), SVARA_ERR_INVALID_FORMANT, "nine formants are refused");
+assert_eq(svara_tract_set_formants(fr_t, vec_new()), SVARA_ERR_INVALID_FORMANT, "and none");
+assert_eq(svara_tract_set_formants(fr_t, fr_vec(20000, 6)), SVARA_ERR_INVALID_FORMANT, "and six past the Nyquist rate");
+assert_eq(svara_tract_record_formants(fr_t, fr_vec(400, 9)), SVARA_ERR_INVALID_FORMANT,
+  "nine by the record's own call");
+assert_eq(fr_bad(SvVocalTract_formants(fr_t), 400, 4), 0, "the record still holds the four");
+assert_eq(fr_sound(fr_t, svara_formant_filter_new(fr_vec(400, 4), SR)), 0, "and so does the bank");
+
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

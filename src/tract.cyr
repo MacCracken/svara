@@ -8,7 +8,8 @@
 # SvVocalTractState (docs/adr/0002-serialization-boundary.md).
 #
 # Requires (from the build/test unit): stdlib alloc/vec/math, hisab, goonj, naad
-# (filter_biquad_new/process_sample/set_params/reset, NAAD_FILTER_NOTCH/NAAD_FILTER_BANDPASS),
+# (filter_biquad_new/process_sample/set_params/reset, NAAD_FILTER_NOTCH/NAAD_FILTER_BANDPASS,
+# naad_is_err),
 # error.cyr, smooth.cyr, lod.cyr, formant.cyr, glottal.cyr.
 
 var SV_T_LIP_DEFAULT = 0x3FEF0A3D70A3D70A;   # 0.97 default lip radiation coeff
@@ -43,28 +44,31 @@ fn svara_nasal_place_antiformant_frequency(place) {
 # without allocating, AND it is the tract's record of its CURRENT formants --
 # which is what SvVocalTractState needs, since a built biquad bank holds
 # coefficients from which frequency and bandwidth cannot be recovered.
+# `formant_slots` is 0, or the SVARA_MAX_FORMANTS SvFormants that `formants` points
+# into once their number has changed (svara_tract_record_sized).
 struct SvVocalTract {
     filter; nasal_coupling; nasal_antiformant; lip_prev; lip_radiation;
     interaction_strength; interaction_feedback; subglottal_coupling;
     subglottal_filter; gain; quality; sample_rate; formants; nasal_place;
-    target_scratch; qflags;
+    formant_slots; qflags;
 }
 
 # The offsets of the SvVocalTract fields the per-sample code reads and writes (3.8.5).
-# On cyrius 6.7.18 a derived accessor retires 2 instructions more than load64, or 6
-# more than store64, so the per-sample code uses these; everything else keeps the
-# accessors. A test pins each offset to the accessor it stands for.
-const SV_VT_FILTER = 0;
-const SV_VT_NASAL_COUPLING = 8;
-const SV_VT_NASAL_ANTIFORMANT = 16;
-const SV_VT_LIP_PREV = 24;
-const SV_VT_LIP_RADIATION = 32;
-const SV_VT_INTERACTION_STRENGTH = 40;
-const SV_VT_INTERACTION_FEEDBACK = 48;
-const SV_VT_SUBGLOTTAL_COUPLING = 56;
-const SV_VT_SUBGLOTTAL_FILTER = 64;
-const SV_VT_GAIN = 72;
-const SV_VT_QFLAGS = 120;
+# Through cyrius 6.7.22 a derived accessor retired 2 to 6 instructions more than a
+# plain load or store, so the per-sample code used these. From 6.7.23 it costs the
+# same, so new code can use either. The compiler supplies each offset (3.15.0), and a
+# test pins it to the accessor it stands for.
+const SV_VT_FILTER = offsetof(SvVocalTract, filter);
+const SV_VT_NASAL_COUPLING = offsetof(SvVocalTract, nasal_coupling);
+const SV_VT_NASAL_ANTIFORMANT = offsetof(SvVocalTract, nasal_antiformant);
+const SV_VT_LIP_PREV = offsetof(SvVocalTract, lip_prev);
+const SV_VT_LIP_RADIATION = offsetof(SvVocalTract, lip_radiation);
+const SV_VT_INTERACTION_STRENGTH = offsetof(SvVocalTract, interaction_strength);
+const SV_VT_INTERACTION_FEEDBACK = offsetof(SvVocalTract, interaction_feedback);
+const SV_VT_SUBGLOTTAL_COUPLING = offsetof(SvVocalTract, subglottal_coupling);
+const SV_VT_SUBGLOTTAL_FILTER = offsetof(SvVocalTract, subglottal_filter);
+const SV_VT_GAIN = offsetof(SvVocalTract, gain);
+const SV_VT_QFLAGS = offsetof(SvVocalTract, qflags);
 
 # Bits of `qflags`, the four svara_quality_use_* answers for the tract's quality,
 # kept beside it so process_sample reads one field instead of making four calls
@@ -111,7 +115,7 @@ fn svara_tract_new(sample_rate) {
     if (svara_is_err(filter) == 1) {
         # absolute fallback: single 500 Hz formant
         fvec = vec_new();
-        vec_push(fvec, svara_formant_new(f64_from(500), f64_from(100), F64_ONE));
+        vec_push(fvec, svara_tract_fallback_formant_into(svara_formant_new(0, 0, 0)));
         filter = svara_formant_filter_new(fvec, sample_rate);
     }
     if (svara_is_err(filter) == 1) { return filter; }
@@ -131,21 +135,64 @@ fn svara_tract_new(sample_rate) {
     var nasal_af = filter_biquad_new(NAAD_FILTER_NOTCH, sample_rate, f64_from(SV_T_NASAL_FREQ_NEUTRAL), nasal_q);
     if (naad_is_err(nasal_af) == 1) { return svara_map_naad_error(nasal_af); }
     SvVocalTract_set_nasal_antiformant(self, nasal_af);
-    SvVocalTract_set_lip_prev(self, 0);
-    SvVocalTract_set_lip_radiation(self, SV_T_LIP_DEFAULT);
-    SvVocalTract_set_interaction_strength(self, SV_T_0_05);
-    SvVocalTract_set_interaction_feedback(self, 0);
-    SvVocalTract_set_subglottal_coupling(self, SV_T_0_05);
+    svara_tract_defaults(self);
     var sg_q = f64_div(f64_from(600), f64_from(80));   # 7.5
     var sg_f = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_from(600), sg_q);
     if (naad_is_err(sg_f) == 1) { return svara_map_naad_error(sg_f); }
     SvVocalTract_set_subglottal_filter(self, sg_f);
     SvVocalTract_set_gain(self, svara_smooth_new(F64_ONE, sample_rate));
-    svara_tract_store_quality(self, SVARA_QUALITY_FULL);
     SvVocalTract_set_sample_rate(self, sample_rate);
     SvVocalTract_set_nasal_place(self, SVARA_NASAL_NEUTRAL);
-    SvVocalTract_set_target_scratch(self, 0);
+    SvVocalTract_set_formant_slots(self, 0);
     return self;
+}
+
+# defaults -- a new tract's settings and one-sample memories, for svara_tract_new and
+# svara_tract_restart. The nasal place is not here: it goes with the notch's tuning.
+fn svara_tract_defaults(self) {
+    SvVocalTract_set_lip_prev(self, 0);
+    SvVocalTract_set_lip_radiation(self, SV_T_LIP_DEFAULT);
+    SvVocalTract_set_interaction_strength(self, SV_T_0_05);
+    SvVocalTract_set_interaction_feedback(self, 0);
+    SvVocalTract_set_subglottal_coupling(self, SV_T_0_05);
+    svara_tract_store_quality(self, SVARA_QUALITY_FULL);
+    return 0;
+}
+
+# restart -- put a tract where svara_tract_new(its own sample rate) starts one, in the
+# storage it has (3.15.0): the schwa's formants or, where the rate cannot hold those,
+# the single 500 Hz one, with every filter silent and every setting at its default.
+# Allocates nothing, whatever formants the tract has had: one whose formant count was
+# ever changed has its slots, and one whose count was not has the count this sets.
+# Returns SVARA_ERR_NONE. svara_tract_reset clears the filters only, and keeps the
+# formants and the settings.
+#must_use
+fn svara_tract_restart(self) {
+    var t[80];   # an SvVowelTarget
+    var e = svara_tract_set_formants_from_target(self,
+      svara_vowel_target_from_vowel_into(SVARA_VOWEL_SCHWA, &t));
+    if (svara_is_err(e) == 1) {
+        var rec = svara_tract_record_sized(self, 1);
+        if (rec == 0) { return SVARA_ERR_COMPUTATION; }
+        var f = svara_tract_fallback_formant_into(vec_get(rec, 0));
+        e = svara_formant_filter_rebuild(SvVocalTract_filter(self), rec);
+    }
+    svara_smooth_set_immediate(SvVocalTract_nasal_coupling(self), 0);
+    svara_smooth_set_immediate(SvVocalTract_gain(self), F64_ONE);
+    svara_tract_set_nasal_place(self, SVARA_NASAL_NEUTRAL);
+    svara_tract_defaults(self);
+    svara_tract_reset(self);
+    return e;
+}
+
+# fallback_formant_into -- write into the SvFormant `f` the one formant a tract stands
+# on when its sample rate cannot hold the schwa's: 500 Hz, 100 Hz wide. Returns `f`.
+#must_use
+fn svara_tract_fallback_formant_into(f) {
+    SvFormant_set_frequency(f, f64_from(500));
+    SvFormant_set_bandwidth(f, f64_from(100));
+    SvFormant_set_amplitude(f, F64_ONE);
+    return f;
 }
 
 # ================================================================
@@ -248,90 +295,100 @@ fn svara_tract_restore(st) {
 }
 
 # ---- configuration --------------------------------------------------------
-# set_formants -- rebuild the formant bank; returns SVARA_ERR_NONE or an error.
+# set_formants -- rebuild the formant bank; returns SVARA_ERR_NONE or an error, with the
+# tract then as it was.
 #
 # Rust is `self.filter = FormantFilter::new(formants, self.sample_rate)?`, which
-# discards the delay lines; svara_formant_filter_rebuild reproduces that state
+# discards the delay lines; svara_formant_filter_rebuild_valid reproduces that state
 # exactly while REUSING the filter's storage. That matters because the
-# trajectory-planned render path calls this once per output sample and the bump
+# trajectory-planned render path retargets once per output sample and the bump
 # allocator never frees: the old build-and-discard form spent 736 bytes of arena
 # per sample, so a minute of speech needed gigabytes that were never released.
 #must_use
 fn svara_tract_set_formants(self, formants) {
-    var cur = SvVocalTract_filter(self);
-    var e = SVARA_ERR_NONE;
-    if (cur != 0) {
-        e = svara_formant_filter_rebuild(cur, formants);
-    } else {
-        var f = svara_formant_filter_new(formants, SvVocalTract_sample_rate(self));
-        if (svara_is_err(f) == 1) { return f; }
-        SvVocalTract_set_filter(self, f);
-    }
+    var filt = SvVocalTract_filter(self);
+    var e = svara_formant_validate(formants, SvFormantFilter_sample_rate(filt));
     if (svara_is_err(e) == 1) { return e; }
-    svara_tract_record_formants(self, formants);
+    e = svara_tract_record_formants(self, formants);
+    if (svara_is_err(e) == 1) { return e; }
+    svara_formant_filter_rebuild_valid(filt, SvVocalTract_formants(self));
     return SVARA_ERR_NONE;
 }
 
-# record_formants -- keep the tract's `formants` vec equal to what the bank was
-# just built from, so SvVocalTractState can reproduce it. Copies VALUES, and is a
-# no-op self-copy when the caller passed the tract's own vec (the
-# set_formants_from_target path). Allocates only when the formant COUNT changes,
-# which on the per-sample render path happens once.
+# record_formants -- make the tract's `formants` vec hold the values of `formants`, one
+# to SVARA_MAX_FORMANTS of them, so SvVocalTractState can reproduce the bank. A no-op
+# when the caller passed the tract's own vec. The values go through the stack: the
+# caller's vec may hold formants of the tract's own in another order. Returns
+# SVARA_ERR_NONE, or a neg error with the record as it was.
 fn svara_tract_record_formants(self, formants) {
-    var rec = SvVocalTract_formants(self);
+    if (SvVocalTract_formants(self) == formants) { return SVARA_ERR_NONE; }
     var n = vec_len(formants);
-    if (vec_len(rec) != n) {
-        rec = vec_new();
-        var k = 0;
-        while (k < n) { vec_push(rec, svara_formant_new(0, 0, 0)); k = k + 1; }
-        SvVocalTract_set_formants(self, rec);
-    }
-    if (rec == formants) { return 0; }
+    if (n > SVARA_MAX_FORMANTS) { return SVARA_ERR_INVALID_FORMANT; }
+    var vals[192];   # frequency, bandwidth and amplitude of SVARA_MAX_FORMANTS formants
     var i = 0;
     while (i < n) {
         var src = vec_get(formants, i);
-        var dst = vec_get(rec, i);
-        SvFormant_set_frequency(dst, SvFormant_frequency(src));
-        SvFormant_set_bandwidth(dst, SvFormant_bandwidth(src));
-        SvFormant_set_amplitude(dst, SvFormant_amplitude(src));
+        store64(&vals + i * 24, SvFormant_frequency(src));
+        store64(&vals + i * 24 + 8, SvFormant_bandwidth(src));
+        store64(&vals + i * 24 + 16, SvFormant_amplitude(src));
         i = i + 1;
     }
-    return 0;
+    var rec = svara_tract_record_sized(self, n);
+    if (rec == 0) { return SVARA_ERR_COMPUTATION; }
+    i = 0;
+    while (i < n) {
+        var dst = vec_get(rec, i);
+        SvFormant_set_frequency(dst, load64(&vals + i * 24));
+        SvFormant_set_bandwidth(dst, load64(&vals + i * 24 + 8));
+        SvFormant_set_amplitude(dst, load64(&vals + i * 24 + 16));
+        i = i + 1;
+    }
+    return SVARA_ERR_NONE;
 }
 
-# set_formants_from_target -- as above, from a VowelTarget. Builds the five
-# formants in the tract's own scratch vec, so set_formants validates them before
-# the tract's record changes. Writing into the record first left a rejected
-# target there, and a record of six to eight formants kept its upper slots, so the
-# bank went on ringing at formants the vowel does not have.
+# record_sized -- the tract's `formants` vec made `n` long, n from 1 to
+# SVARA_MAX_FORMANTS, for the caller to write every formant of. The record that
+# svara_tract_new builds holds as many formants as it was built from. The first change of
+# that count moves the record, once for a tract, to a vec of SVARA_MAX_FORMANTS slots
+# that later changes reuse (3.15.0): before it each change built a new record. Returns
+# the vec, or 0 when the memory is refused, with the record as it was.
+#must_use
+fn svara_tract_record_sized(self, n) {
+    var rec = SvVocalTract_formants(self);
+    if (vec_len(rec) == n) { return rec; }
+    var slots = SvVocalTract_formant_slots(self);
+    if (slots == 0) {
+        slots = alloc(SVARA_MAX_FORMANTS * sizeof(SvFormant));
+        rec = vec_with_capacity(SVARA_MAX_FORMANTS);
+        if ((slots == 0) | (rec == 0)) { return 0; }
+        SvVocalTract_set_formant_slots(self, slots);
+        SvVocalTract_set_formants(self, rec);
+    }
+    vec_truncate(rec, n);
+    while (vec_len(rec) < n) { vec_push(rec, slots + vec_len(rec) * sizeof(SvFormant)); }
+    return rec;
+}
+
+# set_formants_from_target -- as above, from a VowelTarget: its ten values are validated
+# first and then written straight into the tract's record, which the bank is rebuilt
+# from (3.8.1, for a record of five formants; for every record since 3.15.0). Writing
+# them unvalidated once left a rejected target in the record, and a record of six to
+# eight formants kept its upper slots, so the bank went on ringing at formants the vowel
+# does not have.
 #
-# The scratch is the tract's, built on first use. Through 3.6.4 one module-level
-# vec served every tract, and two threads retargeting their own tracts at once
-# set each other's formants (filed by hoosh). It runs once per sample on the
-# trajectory path, so it is kept, not allocated per call.
+# The record is the tract's own. Through 3.6.4 the formants were built in one
+# module-level vec that served every tract, and two threads retargeting their own tracts
+# at once set each other's formants (filed by hoosh).
 #must_use
 fn svara_tract_set_formants_from_target(self, target) {
-    # The usual case, a five-formant record on a built filter (3.8.1): validate
-    # the target's ten values first, then write them straight into the record and
-    # rebuild from it. A rejected target still leaves the record alone, and the
-    # per-sample copy from scratch into the record, 4.8% of render_planned's
-    # instructions, is gone, with the second validation rebuild would make.
-    var rec = SvVocalTract_formants(self);
     var filt = SvVocalTract_filter(self);
-    if ((filt != 0) & (vec_len(rec) == SVARA_VOWEL_FORMANT_COUNT)) {
-        var v = svara_formant_validate_target(target, SvFormantFilter_sample_rate(filt));
-        if (svara_is_err(v) == 1) { return v; }
-        svara_vowel_target_to_formants_into(target, rec);
-        svara_formant_filter_rebuild_valid(filt, rec);
-        return SVARA_ERR_NONE;
-    }
-    var sc = SvVocalTract_target_scratch(self);
-    if (sc == 0) {
-        sc = svara_formant_scratch_vec();
-        SvVocalTract_set_target_scratch(self, sc);
-    }
-    svara_vowel_target_to_formants_into(target, sc);
-    return svara_tract_set_formants(self, sc);
+    var v = svara_formant_validate_target(target, SvFormantFilter_sample_rate(filt));
+    if (svara_is_err(v) == 1) { return v; }
+    var rec = svara_tract_record_sized(self, SVARA_VOWEL_FORMANT_COUNT);
+    if (rec == 0) { return SVARA_ERR_COMPUTATION; }
+    svara_vowel_target_to_formants_into(target, rec);
+    svara_formant_filter_rebuild_valid(filt, rec);
+    return SVARA_ERR_NONE;
 }
 
 # retarget -- move the tract's formants to `target`, KEEPING every resonator's
@@ -340,7 +397,8 @@ fn svara_tract_set_formants_from_target(self, target) {
 # rebuilds the bank instead, which zeroes its state, as the Rust's set_formants does.
 # This is for a path that retargets as it goes: render_planned every sample, and a
 # diphthong's glide. A tract whose bank holds some other number of formants, as a
-# new tract's does, has no state worth keeping, so it gets set_formants_from_target.
+# new one's does up to 7,500 Hz, has no state worth keeping, so it gets
+# set_formants_from_target.
 # The target is validated first, and a rejected one leaves the tract alone.
 #must_use
 fn svara_tract_retarget(self, target) {

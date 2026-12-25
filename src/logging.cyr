@@ -13,10 +13,10 @@
 # `src/logging.cyr` approximated it with a level-gated stderr
 # writer; svara routes to sakshi proper so spans correlate across the AGNOS stack.
 #
-# WHAT IS INSTRUMENTED: the four coarse entry points -- sequence render, batch
-# render, synthesis-context render, pool render. **Never per-sample.** A span
-# costs two `clock_gettime` calls, which at 44.1 kHz would dominate the ~0.56 us
-# it takes to synthesize a sample.
+# WHAT IS INSTRUMENTED: the coarse entry points -- the sequence render and its two
+# streaming forms, batch render, synthesis-context render, pool render. **Never
+# per-sample.** A span costs two `clock_gettime` calls, which at 44.1 kHz would
+# dominate the time it takes to synthesize a sample (docs/benchmarks.md).
 #
 # Requires (from the build/test unit): stdlib string (strlen/streq), io
 # (getenv), and `lib/sakshi.cyr` -- which svara does NOT otherwise include, so
@@ -165,7 +165,7 @@ fn svara_spans_enabled() { return _svara_spans_on; }
 
 # log_err -- record a negative SVARA_ERR_* against the active span and return
 # sakshi's packed error value. The span depth becomes the error's context, so a
-# downstream consumer (dhvani / vansh) can tell which nesting level failed.
+# downstream consumer (dhvani / hoosh) can tell which nesting level failed.
 fn svara_log_err(code) {
     svara_log_error(svara_err_name(code));
     return sakshi_err_at_span(0 - code, SVARA_LOG_ERR_CATEGORY);

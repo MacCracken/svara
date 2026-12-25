@@ -92,9 +92,9 @@ fn svara_spectrum_peak_in_range(self, lo_hz, hi_hz, out) {
     return 1;
 }
 
-# Grow-only scratch. Each spectral query used to allocate its working buffers
-# per call, and the bump allocator never frees: metering with rms_level grew
-# about 1.3 GB an hour. One buffer per use serves every call.
+# Grow-only scratch, from svara_keep_samples. Each spectral query used to allocate
+# its working buffers per call, and the bump allocator never frees: metering with
+# rms_level grew about 1.3 GB an hour. One buffer per use serves every call.
 var _sv_spec_sq = 0;
 var _sv_spec_sq_cap = 0;
 var _sv_spec_pk = 0;
@@ -113,7 +113,7 @@ var _sv_spec_fft_lock = 0;
 #must_use
 fn svara_spectral_sq_scratch(n) {
     if (_sv_spec_sq_cap < n) {
-        var b = svara_alloc_samples(n);
+        var b = svara_keep_samples(_sv_spec_sq, n);
         if (b == 0) { return 0; }
         _sv_spec_sq = b;
         _sv_spec_sq_cap = n;
@@ -136,7 +136,7 @@ fn svara_spectral_peak_scratch(bins) {
     var n = svara_spectral_peak_slots(bins);
     if (_sv_spec_pk_cap < n) {
         if (n > SV_MAX_SAMPLES / 4) { return 0; }
-        var b = svara_alloc_samples(n * 4);
+        var b = svara_keep_samples(_sv_spec_pk, n * 4);
         if (b == 0) { return 0; }
         _sv_spec_pk = b;
         _sv_spec_pk_cap = n;
@@ -326,7 +326,7 @@ fn svara_spectral_analyze_held(samples, sample_rate) {
     # HComplex is 16 bytes, so the usable ceiling is half SV_MAX_SAMPLES.
     if (fft_size > SV_MAX_SAMPLES / 2) { return SVARA_ERR_COMPUTATION; }
     if (_sv_spec_fft_cap < fft_size) {
-        var grown = alloc(fft_size * 16);
+        var grown = svara_keep_samples(_sv_spec_fft, fft_size * 2);
         if (grown == 0) { return SVARA_ERR_COMPUTATION; }
         _sv_spec_fft = grown;
         _sv_spec_fft_cap = fft_size;
@@ -351,19 +351,21 @@ fn svara_spectral_analyze_held(samples, sample_rate) {
     var fft_tag, fft_err = num_fft(data, fft_size);
     if (is_err_result(fft_tag) == 1) { return SVARA_ERR_COMPUTATION; }
 
-    # magnitude of the positive-frequency bins (0 .. fft_size/2)
+    # magnitude of the positive-frequency bins (0 .. fft_size/2), in a buffer of
+    # exactly those that becomes the vec (3.15.0)
     var num_bins = fft_size / 2 + 1;
-    var mags = vec_new();
+    var mags = svara_alloc_vec_room(num_bins);
+    if (mags == 0) { return SVARA_ERR_COMPUTATION; }
     var k = 0;
     while (k < num_bins) {
         var re = load64(data + k * 16);
         var im = load64(data + k * 16 + 8);
-        vec_push(mags, f64_sqrt(f64_add(f64_mul(re, re), f64_mul(im, im))));
+        store64(mags + k * 8, f64_sqrt(f64_add(f64_mul(re, re), f64_mul(im, im))));
         k = k + 1;
     }
 
     var self = alloc(sizeof(SvSpectrum));
-    SvSpectrum_set_magnitudes(self, mags);
+    SvSpectrum_set_magnitudes(self, svara_vec_adopt(mags, num_bins, svara_vec_room_bytes(num_bins)));
     SvSpectrum_set_freq_resolution(self, f64_div(sample_rate, f64_from(fft_size)));
     SvSpectrum_set_sample_rate(self, sample_rate);
     return self;

@@ -439,4 +439,4 @@ var sq_back = svara_glottal_restore(sq_st);
 assert_eq(SvGlottalSource_speed_quotient(sq_back), F64_TWO, "a restored NaN speed quotient becomes the default 2");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

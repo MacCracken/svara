@@ -32,7 +32,7 @@ sound. Clear boundaries prevent scope creep and duplication.
 
 | Concern | Crate | Rationale |
 |---------|-------|-----------|
-| Text-to-phoneme conversion | **vansh** | NLP/linguistic processing, not DSP |
+| Text-to-phoneme conversion | **shabda** | NLP/linguistic processing, not DSP |
 | Emotion/affect modeling | **bhava** | Psychological model, not synthesis |
 | Creature vocalizations | **prani** | Non-human vocal production models |
 | Mechanical sounds | **ghurni** | Different physics (gears, motors) |
@@ -47,7 +47,7 @@ svara provides dependency-free bridge functions in `src/bridge.cyr` (19 of them)
 upstream component outputs into svara parameters. This keeps svara decoupled:
 
 - `bhava` arousal/valence -> Rd, breathiness, vibrato, jitter
-- `vansh` speech rate/accent -> duration scale, stress
+- `shabda` speech rate/accent -> duration scale, stress
 - `prani` body size/age -> formant scale, f0, jitter
 - `goonj` distance/reverb -> gain, bandwidth, spectral tilt
 - `badal` noise level/wind -> Lombard effort, f0 shift

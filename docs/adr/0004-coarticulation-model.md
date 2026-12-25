@@ -48,6 +48,11 @@ Key parameters:
 ## Consequences
 
 - Transitions sound natural for most phoneme pairs
+- Every crossfade is taken out of the length, so speech comes out shorter than
+  `svara_seq_durations` plans it: 2896 ms planned and 1270 ms rendered for "The birch
+  canoe slid on the smooth planks." (48 kHz, 2026-12-22). This was not seen when the
+  decision was made; the [roadmap](../development/roadmap.md) has the proposal to keep
+  the time
 - Not physically accurate for complex clusters (e.g., /str/)
 - Diphthongs use a separate per-sample formant interpolation path
 - F2 locus equations (Sussman et al. 1991) augment stop-vowel transitions

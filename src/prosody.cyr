@@ -5,8 +5,8 @@
 # overshoot). f32 -> f64 throughout. Non-integer contour values use Cyrius f64
 # float literals directly.
 #
-# Requires: stdlib alloc/vec/math/result, hisab (calc_monotone_cubic_checked). No
-# project deps.
+# Requires: stdlib alloc/vec/math/result, error.cyr, glottal.cyr (the tone points and
+# svara_prosody_eval, which calls hisab's calc_monotone_cubic_checked).
 
 # IntonationPattern (enum -> ints).
 var SVARA_INTONATION_DECLARATIVE  = 0;
@@ -109,12 +109,11 @@ fn svara_prosody_f0_at_internal(self, t) {
     if (n <= SV_PROSODY_STACK_POINTS) { return svara_prosody_interp(pts, n, tc, &stk_x, &stk_y); }
     var held = svara_lock_acquire(&_sv_prosody_lock);
     if (_sv_prosody_cap < n) {
-        var nxs = svara_alloc_samples(n);
-        if (nxs == 0) { svara_alloc_refused(); }
-        var nys = svara_alloc_samples(n);
-        if (nys == 0) { svara_alloc_refused(); }
-        _sv_prosody_xs = nxs;
-        _sv_prosody_ys = nys;
+        # One block at a time: a refusal ends the process, so no pair is left half grown.
+        _sv_prosody_xs = svara_keep_samples(_sv_prosody_xs, n);
+        if (_sv_prosody_xs == 0) { svara_alloc_refused(); }
+        _sv_prosody_ys = svara_keep_samples(_sv_prosody_ys, n);
+        if (_sv_prosody_ys == 0) { svara_alloc_refused(); }
         _sv_prosody_cap = n;
     }
     var r = svara_prosody_interp(pts, n, tc, _sv_prosody_xs, _sv_prosody_ys);

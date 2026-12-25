@@ -37,6 +37,54 @@ The batch-timed figures themselves did not move when the instrument changed,
 because they never depended on the per-call floor — which is exactly why a stale
 comment here was harmless in effect and still worth deleting.
 
+## 3.15.0 against 3.14.0 (x86_64, 2026-12-25)
+
+svara 3.15.0 with its own pins (cyrius 6.7.24, naad 2.3.6) against svara 3.14.0 with its own
+(cyrius 6.7.18, naad 2.3.5). Counted, with a load near 4 on 16 threads. Retired instructions do not
+depend on load. Cycles do, less than time does; each is the lowest of 7 runs, with the two programs
+run in turn.
+
+| | instructions | cycles |
+|---|---:|---:|
+| glottal source | 0.513x | 0.50x |
+| formant bank | 0.492x | 0.49x |
+| tract | 0.505x | 0.51x |
+| the full chain, `svara_tract_synthesize_into` | 0.510x | 0.48x |
+| `svara_phoneme_synthesize`, /a/ | 0.484x | 0.46x |
+| `svara_sequence_render_planned` | 0.524x | 0.57x |
+| the same, toned | 0.535x | 0.59x |
+| tract at Reduced quality | 0.534x | 0.54x |
+| tract at Minimal quality | 0.535x | 0.56x |
+
+The new pins alone, with 3.14.0's source, gave 0.49 to 0.54 of the instructions, so the gain is the
+compiler's and naad's. svara's part is /a/, from 0.509 to 0.484, by keeping its samples in a vec of
+their exact size. By naad's own count, its per-sample biquad went from 335 instructions to 170 with
+cyrius 6.7.24 and to 128 with naad 2.3.6, and its white noise from 240 to 148 and to 122.
+
+The timer table below is 3.8.8's, on cyrius 6.7.18, and 3.15.0 has none yet. Its 17 benches were
+timed against 3.14.0's, five runs each in turn. In each bench the lowest time of 3.15.0 is under the
+lowest of 3.14.0, but the load rose to 15 meanwhile and 3.14.0 took about twice the times below, so
+the figures were not kept.
+
+Memory kept, which no row can show. Bytes by one call, a male voice at 44.1 kHz, and in brackets by
+sample. The vowels are 0.1 s long, /s/ 0.08 and /n/ 0.06; in the renders of events /a/ has primary
+stress, /i/ secondary and the consonants none.
+
+| | samples | 3.14.0 | 3.15.0 |
+|---|---:|---:|---:|
+| `svara_phoneme_synthesize`, /a/ for 0.1 s | 4,410 | 68,512 (15.5) | 38,200 (8.7) |
+| `svara_sequence_render_planned`, /a i/ | 9,701 | 135,736 (14.0) | 82,216 (8.5) |
+| `svara_sequence_render_planned`, /s a n i/ | 15,257 | 136,128 (8.9) | 127,056 (8.3) |
+| `svara_sequence_render`, /a i/ | 7,496 | 149,728 (20.0) | 144,104 (19.2) |
+| `svara_sequence_render`, /s a n i/ | 8,642 | 263,400 (30.5) | 201,408 (23.3) |
+| a warmed batch render, /a n i/ | 12,082 | 131,592 (10.9) | 97,120 (8.0) |
+| a warmed pool batch, /a s i/ | 12,348 | 131,152 (10.6) | 98,808 (8.0) |
+
+3.15.0 keeps the output at 8 bytes a sample, and what the render builds beside it. 3.14.0 rounded the
+output up to a power of two, so what it kept depends on the length: 8.2 to 16.2 bytes a sample for /a/
+from 0.05 to 0.60 s, in steps of 10 ms, against 8.1 to 9.3 now. `svara_sequence_render` keeps each
+phoneme's own samples too.
+
 ## Results (x86_64, single core, 2026-11-16, cyrius 6.7.18, svara 3.8.8)
 
 The 3.8.x performance lane closed at 3.8.8, so this table is measured across it. Each
@@ -120,8 +168,8 @@ row above can see. Bytes kept per output sample, male voice at 44.1 kHz:
 | a warmed batch render or pool batch, three events | 21 | 10 |
 
 A vec doubling from 16 slots had kept each output about four times. Now each render
-keeps one buffer rounded up to a vec's capacity, and `sequence_render` also keeps one
-exact buffer per phoneme. `tests/allocbudget.tcyr` pins every row.
+keeps one buffer rounded up to a vec's capacity (exactly its samples since 3.15.0), and
+`sequence_render` also keeps one exact buffer per phoneme. `tests/allocbudget.tcyr` pins every row.
 
 **3.8.2 took the tract chain to 0.744x of 3.8.1's retired instructions and 0.709x
 its cycles**, bit-identical. A component profile put 59% of `tract process_sample`
@@ -225,7 +273,7 @@ in each release's entry.
 prani measured its port 15.7× slower than its Rust oracle, and float width is not the
 cause ([ADR-0008](adr/0008-the-synthesis-core-stays-f64.md)). naad found the same
 arithmetic costs 22.7 ns through accessors and one call per sample, and 9.5 ns in one
-loop in locals. Shape is the lever svara still has.
+loop in locals (cyrius 6.7.18). Shape is the lever svara still has.
 
 ⚠ **Measure the right thing.** A bump allocation is a pointer add, so removing 1.1 KB
 of it per sample moved `render_planned` only 20.6 → 18.6 ms. The cost that mattered
@@ -242,18 +290,20 @@ does, timed with `scripts/sweep/compare.py`'s `counters`.
 quarter of the loop now, and has no exact shortcut.
 
 **Call overhead counts in cycles.** 3.8.2 replaced four predicate calls a sample with
-bits read once: 3.3% of the tract's instructions but 8.6% of its cycles. On cyrius
-6.7.18 `#inline` takes a body under 32 tokens with no `var` or control flow.
+bits read once: 3.3% of the tract's instructions but 8.6% of its cycles. Through cyrius
+6.7.22 `#inline` took a body under 32 tokens with no `var` or control flow; 6.7.23 takes
+larger ones, and svara has not tried them.
 
-⚠ **An inlined accessor is not free.** A derived getter retires 2 instructions more
-than a `load64`, a setter 6 more than a `store64`, and each keeps a jump. 3.8.4 wrote
+**An accessor is as cheap as an offset now.** Measured on all nine probes at cyrius
+6.7.24, svara's per-sample code retires the same instructions either way, so write
+whichever reads better. Through 6.7.22 it was not so: a derived getter retired 2
+instructions more than a `load64`, a setter 6 more than a `store64`, and each kept a jump. 3.8.4 wrote
 the bank's slot record as `const` offsets and the bank went to 0.951x its instructions
 and 0.897x its cycles. 3.8.5 did the same for the 84 accessor uses left on the per-sample
 path, glottal source to DC blocker, and the chain went to 0.952x its instructions. `render_planned` moved
 only to 0.992x: its loop's cost is the retargeting, which still reads through accessors
-and is not worth rewriting for under 1% unless a profile says otherwise. The cyrius issue
-is `docs/development/issues/2026-11-16-derived-accessor-costs-more-than-load-store.md`
-in the cyrius repo; its fix would make the offsets unnecessary, not wrong.
+and was not worth rewriting for under 1%. The offsets are unnecessary now, not wrong; since
+3.15.0 each is an `offsetof`.
 
 ⚠ **Record negative results.** 3.5.0 measured `#inline` on the four per-sample quality
 predicates at +0.7% and reverted it, and `src/lod.cyr` says so. A change with no
@@ -261,14 +311,15 @@ measured effect does not earn a place in the source. 3.8.6 closed two items this
 - **naad's block forms do not fit the tract.** Its interaction feedback ties every
   stage to the last output, so the subglottal resonator and the nasal notch run inside
   the loop. Noise filled ahead would put the generator past the samples consumed, which
-  the glottal save / restore reads. What a block form would save is in naad's
-  per-sample functions, so the item is blocked upstream, in the
-  [roadmap](development/roadmap.md).
+  the glottal save / restore reads. What a block form would save was in naad's
+  per-sample functions, and naad 2.3.6 wrote them that way (svara 3.15.0).
 - **The glottal source and tract `svara_sequence_render` builds per phoneme** cost
   41,310 instructions and 2,272 bytes: 0.43% of a 0.08 s /a/, and under a byte a sample
   against the render's 24. A reset that gives a fresh object's bits would be a second
   constructor to keep in step for that. Not taken; `svara_sequence_render_into` already
-  avoids them.
+  avoids them. (3.15.0 wrote that reset for contexts, where a server keeps the bytes for
+  every request, and each constructor runs over the same code, so there is nothing to keep
+  in step.)
 
 ## History
 

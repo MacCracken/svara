@@ -754,8 +754,8 @@ fn svara_ph_fricative_params(phoneme, out) {
 
 # ph_alloc -- the buffer a free-path synth renders n samples into (3.8.3): with room
 # 1, svara_alloc_vec_room(n), which svara_vec_adopt turns into a vec without a copy;
-# with room 0, exactly n samples, for a caller that never makes it a vec. 0 for n
-# outside (0, SV_MAX_SAMPLES] or a refused allocation, either way.
+# with room 0, one for a caller that never makes it a vec. Since 3.15.0 both are
+# exactly n samples. 0 for n outside (0, SV_MAX_SAMPLES] or a refused allocation.
 #must_use
 fn svara_ph_alloc(n, room) {
     if (room == 1) { return svara_alloc_vec_room(n); }
@@ -1321,8 +1321,8 @@ fn svara_ph_synth_vowel_nasalized(phoneme, voice, sample_rate, n, nasal, room, t
 
 # Every per-class synth on this free path renders into svara_ph_alloc(n, room). With
 # room 1 that buffer becomes the returned vec's own storage (svara_vec_adopt, 3.8.3)
-# and not the first of several copies: a 0.1 s /a/ kept 169 KB and now keeps its
-# 64 KB room and the small objects the render builds.
+# and not the first of several copies: a 0.1 s /a/ kept 169 KB through 3.8.2, and
+# keeps its 35 KB of samples and the small objects the render builds.
 # dispatch a phoneme to its per-class synth -> raw buffer of n, or neg error.
 #must_use
 fn svara_ph_synth_dispatch(phoneme, voice, sample_rate, n, room, tone) {
@@ -1389,8 +1389,8 @@ fn svara_phoneme_synthesize_nasalized(phoneme, voice, sample_rate, duration, nas
 }
 
 # synthesize_nasalized_raw -- svara_phoneme_synthesize_nasalized's samples left in
-# their buffer (3.8.3): svara_ph_alloc(n, room), so room 1 gives a buffer
-# svara_vec_adopt keeps and room 0 one of exactly n samples. Returns the buffer and
+# their buffer (3.8.3): svara_ph_alloc(n, room), a buffer of exactly n samples that
+# svara_vec_adopt can keep (3.15.0; before it, only with room 1). Returns the buffer and
 # writes the count to `count_out`, or returns a neg error; a count of 0 returns 0.
 # Room 0 is for a caller that reads the samples once, as svara_sequence_render does.
 #must_use
@@ -1441,6 +1441,8 @@ struct SvSynthCtx {
     seq_voice; seq_nasal; xf_buf; xf_cap;
 }
 
+var SV_PH_CTX_NOISE_SEED = 17;   # where a context's burst and frication noise starts
+
 # new -- build a context for a voice + sample rate. Returns ptr or neg error.
 #must_use
 fn svara_synthctx_new(voice, sample_rate) {
@@ -1451,7 +1453,7 @@ fn svara_synthctx_new(voice, sample_rate) {
     var self = alloc(sizeof(SvSynthCtx));
     SvSynthCtx_set_tract(self, tract);
     SvSynthCtx_set_glottal(self, glottal);
-    SvSynthCtx_set_noise(self, svara_rng_new(17));
+    SvSynthCtx_set_noise(self, svara_rng_new(SV_PH_CTX_NOISE_SEED));
     SvSynthCtx_set_fric_filter(self, 0);
     SvSynthCtx_set_buffer(self, 0);
     SvSynthCtx_set_buffer_cap(self, 0);
@@ -1472,6 +1474,48 @@ fn svara_synthctx_new(voice, sample_rate) {
     SvSynthCtx_set_xf_buf(self, 0);
     SvSynthCtx_set_xf_cap(self, 0);
     return self;
+}
+
+# reset -- put a context where svara_synthctx_new(voice, sample_rate) starts one: from
+# here it renders, sample for sample, what a new one would (3.15.0, filed by hoosh). For
+# a server that keeps one context for each worker instead of building one for each
+# request on an allocator that never frees.
+#
+# At the sample rate the context already has it allocates nothing, whatever that rate is,
+# and what the context has grown stays: its sample buffers, filters and scratch hold
+# nothing between calls. At another rate it builds a new source and tract, about what a
+# new context costs, so keep one context for each rate.
+#
+# Returns SVARA_ERR_NONE, or what svara_synthctx_new returns for a voice or a rate it
+# refuses, with the context left as it was.
+#must_use
+fn svara_synthctx_reset(self, voice, sample_rate) {
+    var g = SvSynthCtx_glottal(self);
+    var t = SvSynthCtx_tract(self);
+    var e = SVARA_ERR_NONE;
+    # The source and the tract carry their own rates: a context restored from a
+    # document can hold one that differs from its own.
+    if ((SvSynthCtx_sample_rate(self) == sample_rate) & (SvGlottalSource_sample_rate(g) == sample_rate)
+      & (SvVocalTract_sample_rate(t) == sample_rate)) {
+        if (svara_is_err(svara_glottal_restart(g, SvVoiceProfile_base_f0(voice))) == 1) {
+            return SVARA_ERR_ARTICULATION;
+        }
+        svara_voice_to_glottal(voice, g);
+        e = svara_tract_restart(t);
+    } else {
+        g = svara_voice_create_glottal_source(voice, sample_rate);
+        if (svara_is_err(g) == 1) { return SVARA_ERR_ARTICULATION; }
+        t = svara_tract_new(sample_rate);
+        if (svara_is_err(t) == 1) { return t; }
+        SvSynthCtx_set_glottal(self, g);
+        SvSynthCtx_set_tract(self, t);
+        SvSynthCtx_set_sample_rate(self, sample_rate);
+        # Built for the old rate; the next phoneme that needs one builds it for this.
+        SvSynthCtx_set_fric_filter(self, 0);
+        SvSynthCtx_set_burst_filter(self, 0);
+    }
+    svara_rng_reseed(SvSynthCtx_noise(self), SV_PH_CTX_NOISE_SEED);
+    return e;
 }
 
 # target -- `voice`'s scaled formant target for `phoneme`, in the context's own

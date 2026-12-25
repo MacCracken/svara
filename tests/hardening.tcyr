@@ -763,9 +763,9 @@ fn main() {
     # ================================================================
     test_group("validate_json refuses what hangs or overreads the decoder");
     # ================================================================
-    # cyrius 6.7.18's generated decoder never returns on a stray `}` in a vec of
-    # structs, and reads past the NUL on an unterminated key, so these are refused
-    # before any decode. None of the refused documents is decoded here.
+    # Through cyrius 6.7.18 the generated decoder never returned on a stray `}` in a
+    # vec of structs, and read past the NUL on an unterminated key, so these are
+    # refused before any decode. The group after this one decodes the worst of them.
     var vjb = str_builder_new();
     var vj_r = SvVocalTractState_to_json(svara_tract_save(svara_tract_new(f64_from(16000))), vjb);
     var vj_doc = str_data(str_builder_build(vjb));
@@ -836,8 +836,29 @@ fn main() {
     assert_eq(svara_validate_json(""), SVARA_ERR_COMPUTATION, "an empty document");
     assert_eq(svara_validate_json(0), SVARA_ERR_COMPUTATION, "no document");
 
+    # ================================================================
+    test_group("the decoders refuse the same documents since cyrius 6.7.19");
+    # ================================================================
+    # At 6.7.18 the first three calls never returned, the fourth gave a state, and the
+    # voice profile's read 0.25 out of the allocation after the document. A toolchain
+    # that brings any of it back stops here.
+    assert_eq(SvVocalTractState_from_json_str("{\"formants\":[}],\"sample_rate\":44100.0}"), 0,
+      "a tract state with a stray brace");
+    assert_eq(SvPhonemeSequence_from_json_str("{\"events\":[}]}"), 0, "a sequence with one");
+    assert_eq(SvProsodyContour_from_json_str("{\"f0_points\":[\"time\":0.0,\"value\":0.85}]}"), 0,
+      "a contour whose element lost its opening brace");
+    assert_eq(SvVocalTractState_from_json_str("{\"formants\":["), 0, "an array that never closes");
+    var vj_key = alloc(16);
+    memcpy(vj_key, "{\"k", 4);
+    var vj_next = alloc(64);
+    memcpy(vj_next, "\":0,\"jitter\":0.25}", 19);
+    assert_eq(vj_next - vj_key, 16, "control: the next allocation begins where the document's ends");
+    assert_eq(SvVoiceProfile_from_json_str(vj_key), 0, "a voice profile with an unterminated key");
+    assert_eq(SvVoiceProfile_jitter(SvVoiceProfile_from_json_str("{\"jitter\":0.25}")), 0.25,
+      "control: a whole one decodes");
+
     return assert_summary();
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

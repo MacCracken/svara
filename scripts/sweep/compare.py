@@ -7,6 +7,7 @@ across a pin bump in naad and goonj, which is why this exists. See README.md.
 
     scripts/sweep/compare.py 3.6.1
     scripts/sweep/compare.py 3.6.1 --only values,json
+    scripts/sweep/compare.py 3.6.1 --aarch64
     scripts/sweep/compare.py --old-tree /path/to/a/copy
 """
 import argparse
@@ -36,6 +37,9 @@ SUMMARISED = {0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 2
 PROBES = ["setup only", "glottal 2M", "formant 1M", "tract 1M", "synthesize_into 500x1024",
           "phoneme /a/ x100", "render_planned x20", "toned x20", "tract Reduced 1M", "tract Minimal 1M"]
 
+# What the built programs run under: nothing here, qemu-aarch64 with --aarch64.
+RUNNER = []
+
 
 def limits():
     resource.setrlimit(resource.RLIMIT_AS, (8 << 30, 8 << 30))
@@ -44,7 +48,7 @@ def limits():
 
 def run(binary, *args, timeout=300):
     try:
-        r = subprocess.run([binary] + [str(a) for a in args], capture_output=True,
+        r = subprocess.run(RUNNER + [binary] + [str(a) for a in args], capture_output=True,
                            timeout=timeout, preexec_fn=limits)
         return r.returncode, r.stdout
     except subprocess.TimeoutExpired:
@@ -58,7 +62,7 @@ def as_f64(token):
         return None
 
 
-def prepare(ref, work, old_tree=None):
+def prepare(ref, work, old_tree=None, build_flags=()):
     """Materialise both trees and build the harness in each."""
     old, new = os.path.join(work, "old"), os.path.join(work, "new")
     os.makedirs(old)
@@ -85,7 +89,7 @@ def prepare(ref, work, old_tree=None):
         for name in ("sweep", "probe"):
             shutil.copy(os.path.join(HERE, name + ".cyr"), tree)
             out = os.path.join(work, f"{name}-{tag}")
-            r = subprocess.run(["cyrius", "build", name + ".cyr", out], cwd=tree,
+            r = subprocess.run(["cyrius", "build", *build_flags, name + ".cyr", out], cwd=tree,
                                capture_output=True, text=True)
             if r.returncode != 0:
                 sys.exit(f"build of {name}.cyr failed in the {tag} tree:\n{r.stdout[-800:]}{r.stderr[-800:]}")
@@ -275,13 +279,24 @@ def main():
     parser.add_argument("--old-tree", help="a directory to use as the old tree instead of a git ref")
     parser.add_argument("--only", default="values,json,hostile,counters", help="comma-separated checks to run")
     parser.add_argument("--rounds", type=int, default=9, help="counter rounds per probe")
+    parser.add_argument("--aarch64", action="store_true",
+                        help="build for aarch64 and run under qemu-aarch64; leaves the counters out")
     args = parser.parse_args()
     if not args.ref and not args.old_tree:
         parser.error("give a git ref or --old-tree")
     only = args.only.split(",")
+    build_flags = []
+    if args.aarch64:
+        if not shutil.which("qemu-aarch64"):
+            parser.error("--aarch64 needs qemu-aarch64")
+        RUNNER.append("qemu-aarch64")
+        build_flags.append("--aarch64")
+        only = [check for check in only if check != "counters"]
+        if not only:
+            parser.error("the counters do not run on aarch64")
     work = tempfile.mkdtemp(prefix="svara-sweep-")
     try:
-        prepare(args.ref, work, args.old_tree)
+        prepare(args.ref, work, args.old_tree, build_flags)
         bad = 0
         if "values" in only:
             bad += compare_values(work)

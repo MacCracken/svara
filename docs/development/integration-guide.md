@@ -12,7 +12,7 @@ compiles into *your* binary. Add it to your `cyrius.cyml`:
 ```toml
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.14.0"
+tag = "3.15.0"
 modules = ["dist/svara.cyr"]
 ```
 
@@ -23,22 +23,23 @@ versions of the same symbol in one flat namespace:
 ```toml
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.5.0"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 
 [deps.naad]
 git = "https://github.com/MacCracken/naad.git"
-tag = "2.3.5"
+tag = "2.3.6"
 modules = ["dist/naad.cyr"]
 
 [deps.goonj]
 git = "https://github.com/MacCracken/goonj.git"
-tag = "2.3.2"
+tag = "2.4.0"
 modules = ["dist/goonj.cyr"]
 ```
 
-You need **cyrius 6.7.2 or later**, measured with a from-scratch consumer of the
-bundle at each release.
+You need **cyrius 6.7.23 or later**, measured with a from-scratch consumer of the
+bundle at each release. hisab 3.6.0 sets it. svara through 3.14.0 needed 6.7.2, so move
+the toolchain and the four tags in one step.
 
 **sakshi is a stdlib leaf**, not a package: put `"sakshi"` in `[deps].stdlib` if
 you call it yourself or build with `-D LOGGING`. Do not declare a
@@ -50,8 +51,8 @@ build.
 `noise_new` or `modulation_lfo_new` returns an error code instead of stopping
 inside naad, and svara 3.6.3 kept that code as a handle. svara 3.6.4 reports it.
 
-`dist/svara.deps` lists the stdlib leaves the bundle needs; `cyrius deps` reads
-it. **Include order matters** — hisab → goonj → naad → svara.
+`dist/svara.deps` lists the stdlib leaves the bundle needs, `freelist` and `bayan`;
+`cyrius deps` reads it. **Include order matters** — hisab → goonj → naad → svara.
 
 **There are no feature flags**, but there is one compile-time switch.
 Cyrius has no feature system, so the Rust's `std` / `naad-backend` features are
@@ -70,8 +71,8 @@ silences span events too, which sakshi alone would not do. Call
 `svara_log_init()` once at startup, and `sakshi_output_*` first if you want a
 sink other than stderr.
 
-Only four coarse entry points are instrumented — sequence render, batch render,
-synthesis-context render, pool render. **Never per-sample**: a span costs two
+Only the coarse entry points are instrumented — the sequence render and its two
+streaming forms, batch render, synthesis-context render, pool render. **Never per-sample**: a span costs two
 `clock_gettime` calls, which at 44.1 kHz would dominate the ~0.15 µs it takes to
 synthesize a sample ([benchmarks](../benchmarks.md)). `scripts/check-logging.sh` asserts that structurally.
 
@@ -112,7 +113,7 @@ var audio = svara_sequence_render(seq, voice, sr);
 
 `svara_sequence_render_planned` is the alternative: continuous formant
 trajectories interpolated per sample instead of per-phoneme renders crossfaded
-together. It is the path that honours per-event `tone`.
+together. Both voice each event's `tone`, since 3.13.0.
 
 ## Real-time streaming
 
@@ -151,17 +152,21 @@ The per-sample synthesis path inside svara allocates nothing; that is pinned by
 - A warmed `svara_synthctx_*` context allocates **nothing** per phoneme, for every
   class (`tests/allocbudget.tcyr` pins it). The first phoneme of a class builds
   what the context keeps for it, such as a frication filter. `svara_synthctx_new`
-  is 2,280 bytes. Through 3.6.4 a warmed context kept 160 to 1,048 bytes a phoneme.
+  is 2,840 bytes at 3.15.0. Through 3.6.4 a warmed context kept 160 to 1,048 bytes a phoneme.
 - ⚠ `svara_sequence_render` keeps every sample about twice, and the default
   allocator never frees. Each phoneme gets a new glottal source, tract and sample
   buffer, and the crossfade writes the output into one more. 3.8.3 measured 24 bytes
   per output sample on four phonemes at 44.1 kHz. Before 3.8.3 the vecs doubled as
   they grew: 81 bytes on the same four, and hoosh measured 127 on twelve.
+- `svara_phoneme_synthesize` keeps its samples once, 8 bytes each, since 3.15.0, and
+  about 2.9 KB for the source and the tract it builds. Through 3.14.0 the buffer was a
+  power of two, up to twice the samples.
 
 **A server should stream a sequence** with `svara_sequence_render_into` (3.8.0).
 It renders on a context you keep and hands the samples to your sink as soon as no
-later crossfade can change them. On a context that has already streamed a
-sequence as long, it allocates nothing (`tests/allocbudget.tcyr`):
+later crossfade can change them. On a context that has already streamed the same
+sequence, and was not reset to another rate since, it allocates nothing
+(`tests/allocbudget.tcyr`):
 
 ```
 # your sink: called with `count` final samples, valid only during the call
@@ -170,7 +175,7 @@ fn my_sink(user, samples, count) {
     return 0;                       # the return value is ignored
 }
 
-var ctx = svara_synthctx_new(voice, sr);   # once per worker, or per request
+var ctx = svara_synthctx_new(voice, sr);   # once per worker
 var n = svara_sequence_render_into(seq, voice, ctx, &my_sink, conn);
 if (svara_is_err(n) == 1) { return n; }    # n: samples passed to the sink
 ```
@@ -191,6 +196,52 @@ if (svara_is_err(n) == 1) { return n; }    # n: samples passed to the sink
   mid-stream, and the samples already passed on stand.
 - Give each thread its own context. A voice may be shared.
 
+**A server that must answer each request alike** resets the context between two
+(3.15.0). A context that has rendered holds the state of its noise, its source and its
+filters, so the next sequence on it would not be a new context's:
+
+```
+# before each request, on the worker's one context
+var e = svara_synthctx_reset(ctx, voice, sr);
+if (svara_is_err(e) == 1) { return e; }     # and the context is as it was
+```
+
+After it the context renders, sample for sample, what `svara_synthctx_new(voice, sr)`
+would (`tests/reset.tcyr`). At the rate the context already has, it allocates nothing.
+At another rate it builds a new source and tract, so keep one context for each rate.
+
+**To stop early, or to speak faster or slower**, use `svara_sequence_stream` (3.15.0):
+
+```
+fn my_sink(user, samples, count) {
+    if (write_pcm(user, samples, count) < 0) { return 0 - 1; }   # the client has gone
+    return 0;
+}
+
+var n = svara_sequence_stream(seq, voice, ctx, 1.25, &my_sink, conn);
+if (n == SVARA_ERR_STOPPED) { return 0; }   # nothing after that block was rendered
+```
+
+- A negative answer from the sink ends the rendering there. Any other is ignored, and
+  `svara_sequence_render_into` ignores them all.
+- The speed divides each event's duration and the transition window. At 1.0 the samples
+  are `svara_sequence_render_into`'s. Speech at 2.0 is not the same speech played twice
+  as fast: every phoneme is synthesized at its new length and keeps its pitch.
+- A speed of 0, below 0, infinite or NaN is `SVARA_ERR_INVALID_DURATION`, for an empty
+  sequence too.
+
+⚠ **Keep a context out of an arena that you reset.** A context takes memory when it
+first needs a filter, a longer buffer or another number of formants, from whatever
+serves `alloc` at that moment. If that is an arena (`alloc_push`, cyrius 6.7.19), the
+context points into it after the arena is reset, and its next render can write over what
+you have put there since. Close the scope around every call that is given the context:
+`alloc_pop()` before it and `alloc_push(arena)` after. Your sink then runs outside the
+scope too. Rendering every phoneme once beforehand is not enough: a stream also keeps a
+buffer for the samples it holds back and the next phoneme together, which can be longer
+than any phoneme and depends on the sequence and the speed. What svara itself keeps
+between calls, the spectral and prosody scratch, is out of the arena's reach since
+3.15.0. For events in an arena there is `svara_phoneme_event_new_a`.
+
 ## Threads
 
 **Since 3.6.5, threads can render at once if they share no object.** Give each
@@ -205,8 +256,8 @@ bit with one computed alone.
 - The spectral functions, and prosody contours of more than 64 points, use
   module-level buffers under a lock, so threads in them take turns there. Until
   a thread has been created, the lock costs a load and a branch.
-- ⚠ **With `-D LOGGING`, keep one render at a time.** The four instrumented entry
-  points open spans on sakshi's span stack, and sakshi 2.5.10 keeps one unlocked
+- ⚠ **With `-D LOGGING`, keep one render at a time.** The six instrumented entry
+  points open spans on sakshi's span stack, and sakshi 2.7.1 keeps one unlocked
   stack per process, so concurrent renders would interleave their spans. The
   concurrency suite runs with logging off.
 
@@ -282,7 +333,7 @@ against 3.11.0. `svara_tract_set_formants_from_target` still resets, for a one-o
 An event's lexical tone (`svara_phoneme_event_with_tone`) is voiced by every sequence render since
 3.13.0:
 - `svara_sequence_render`;
-- the stream, `svara_sequence_render_into`;
+- the stream, `svara_sequence_render_into` and `svara_sequence_stream`;
 - the batch render;
 - `svara_sequence_render_planned`, as before.
 
@@ -346,9 +397,10 @@ if (svara_is_err(g2) == 1) { return g2; }
 Four things to know before relying on it:
 
 - **Check text svara did not write with `svara_validate_json` first.** The decoders
-  are generated by the cyrius compiler, and at 6.7.18 a damaged document can hang
+  are generated by the cyrius compiler. Through 6.7.18 a damaged document could hang
   one or make it read past the end of the string, before `restore` runs
-  ([ADR-0009](../adr/0009-what-the-3-6-3-audit-leaves-open.md)). The check accepts
+  ([ADR-0009](../adr/0009-what-the-3-6-3-audit-leaves-open.md)). From 6.7.19 they
+  refuse such a document, and the check still catches more than they do. It accepts
   everything svara writes, and refuses valid JSON that svara does not write, such as
   a pretty-printed document.
 
@@ -370,6 +422,8 @@ Four things to know before relying on it:
 | Component | How it uses svara |
 |---|---|
 | **dhvani** | receives sample buffers; mixes, processes, plays |
-| **vansh** | converts text to phoneme sequences, calls render |
+| **shabda** | converts text to phoneme events, sets the speaking rate, calls render |
+| **hoosh** | speech over HTTP, on a context |
+| **vansh** | a talking program: speaks through shabda, in svara's voices |
 | **prani** | creature voice profiles via the bridge functions |
 | **bhava** | affect → prosody parameters, through `bridge.cyr` |

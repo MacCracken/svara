@@ -50,4 +50,4 @@ test_group("svara_map_naad_error");
 assert_eq(svara_map_naad_error(f64_neg(F64_ONE)), SVARA_ERR_COMPUTATION, "naad error folds to computation error");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

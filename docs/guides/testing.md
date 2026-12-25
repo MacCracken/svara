@@ -48,19 +48,21 @@ That is a substring test, not a check that the roadmap says anything.
 
 ## The suites
 
-**27 suites, 1,445 assertions** at 3.14.0. One `.tcyr` per module, plus eleven that
+**29 suites, 1,642 assertions** at 3.15.0. One `.tcyr` per module, plus thirteen that
 are not module ports:
 
 | Suite | What it is |
 |---|---|
 | `svara.tcyr` | smoke |
 | `error` `rng` `smooth` `lod` `formant` `spectral` `glottal` `tract` `voice` `phoneme` `prosody` `trajectory` `sequence` `pool` `render` `bridge` | per-module ports of the Rust `#[test]` blocks; since 3.8.4 `formant` also holds the bank to 3.8.3's seven-buffer bank, bit for bit, and since 3.8.5 `glottal`, `tract`, `smooth`, `rng` and `formant` pin each `const` offset the per-sample code uses to the field its derived accessor names |
-| `serde.tcyr` | JSON round-trips — 137 assertions |
-| `hardening.tcyr` | adversarial input for the [ADR-0001](../adr/0001-signed-index-and-float-conversion-hazards.md) hazard class |
+| `serde.tcyr` | JSON round-trips — 161 assertions |
+| `hardening.tcyr` | adversarial input for the [ADR-0001](../adr/0001-signed-index-and-float-conversion-hazards.md) hazard class; since 3.15.0 it also decodes the documents that hung or overread the JSON decoders through cyrius 6.7.18 |
 | `allocbudget.tcyr` | `_into`-variant equivalence, the per-sample arena budget, a warmed context's zero bytes per phoneme, and since 3.8.3 the bytes each render keeps against 3.8.2's, with its samples compared bit for bit against 3.8.2's code |
-| `allocrefused.tcyr` | replaces the stdlib `alloc` and refuses each naad allocation behind a glottal source or tract; the one test build that warns, `duplicate fn 'alloc'`, on purpose |
+| `scratch.tcyr` | the scratch svara keeps in globals, against a caller's arena that is taken back and a default heap that is reset; run it with any new module-level buffer |
+| `allocrefused.tcyr` | replaces the stdlib `alloc` and refuses each naad allocation behind a glottal source or tract, and since 3.15.0 each one of a tract's formant slots and of a stream's first sequence; the one test build that warns, `duplicate fn 'alloc'`, on purpose |
 | `concurrency.tcyr` | threads that share no object render at once, compared bit for bit with renders done alone; needs the `thread` stdlib leaf |
-| `stream.tcyr` | the streaming sequence render, bit for bit against `svara_seq_crossfade` over a second context's segments |
+| `stream.tcyr` | the streaming sequence render, bit for bit against `svara_seq_crossfade` over a second context's segments; at other speeds, and with a sink that stops it |
+| `reset.tcyr` | a used context after `svara_synthctx_reset` against a new one, field by field and then over all 101 phonemes, and the bytes it keeps at eight sample rates; a field added to a context, a source or a tract belongs in it |
 | `integration.tcyr` | the Rust integration tests, cross-module |
 | `oracle.tcyr` | scenarios the Rust asserted and the port did not — expectations re-derived from `rust-old/`, cited by line |
 | `synthpaths.tcyr` | both synthesis paths, free and context, bit for bit against 3.8.6's per-class code, rebuilt in the suite, for every phoneme of the eight classes whose runs 3.8.7 shared; since 3.10.0 also the vowel paths, the context's voiced path and `render_planned` against 3.9.0's code plus ADR-0013's tilt line and ADR-0015's retarget |
@@ -131,7 +133,7 @@ is a group whose controls are not controls.
 ## Benchmarks
 
 ```bash
-cyrius bench                  # 13 benches in benches/hotpath.bcyr
+cyrius bench                  # 17 benches in benches/hotpath.bcyr
 ./scripts/bench-history.sh    # runs + appends to benches/history.csv
 ```
 

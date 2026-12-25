@@ -83,4 +83,4 @@ assert_eq(pin_rng_bad, 0, "the 2 offsets read the fields their accessors write")
 assert_eq(load64(pin_rng + SV_RNG_STATE + 8) != 1000, 1, "control: the next word holds another field");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

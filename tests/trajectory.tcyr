@@ -102,4 +102,4 @@ var kp0 = vec_get(svara_trajectory_keypoints(rp), 0);
 assert_eq(approx(SvFormantKeypoint_resistance(kp0), 0.35, 0.001), 1, "rate 2 halves resistance 0.7->0.35");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

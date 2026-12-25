@@ -68,9 +68,10 @@ NaN. The claim was written for the Rust and inherited without being re-tested.
   through JSON is externally-authored data. Since 3.6.3 that includes a null
   state, a missing vec field and an out-of-range enum. An explicit `null` for a
   vec decodes as an empty list, which `restore` cannot tell from `[]` (ADR-0009).
-  `restore` cannot defend a decode that never returns. The cyrius 6.7.18 derive
-  decoder loops forever on a vec of structs holding a stray `}`, and reads past an
-  unterminated key. `svara_validate_json` (3.6.3) checks the text first and accepts
+  `restore` cannot defend a decode that never returns. Through cyrius 6.7.18 the derive
+  decoder looped forever on a vec of structs holding a stray `}`, and read past an
+  unterminated key; 6.7.19 fixed both, and svara's floor is 6.7.23 since 3.15.0.
+  `svara_validate_json` (3.6.3) checks the text first and accepts
   only what svara's writer produces. Of 70,000 damaged documents, it accepted
   6,179, and every one decoded with no hang or fault (ADR-0009, Upstream).
 - Objects copy what they keep from a caller (3.6.3), so a later write by the
@@ -91,6 +92,10 @@ NaN. The claim was written for the Rust and inherited without being re-tested.
   ⚠ Still not mitigated, and documented in the integration guide: one object used by
   two threads at once, and `-D LOGGING` with concurrent renders, whose spans share
   sakshi's one unlocked stack.
+- The scratch that stays shared comes from the stdlib's freelist (3.15.0). Through
+  3.14.0 it came from `alloc`, so a caller that had routed `alloc` to an arena
+  (`alloc_push`) and then reset the arena, or had called `alloc_reset`, left svara
+  writing over memory that was the caller's again; `tests/scratch.tcyr` pins it.
 - A finite bandwidth whose coefficients overflow is refused (3.6.5,
   [ADR-0010](../adr/0010-refuse-a-bandwidth-whose-coefficients-overflow.md)); it
   rendered NaN from a call that returned success.
@@ -188,12 +193,13 @@ hashes are what detect tampering after resolution; `cyrius deps` re-verifies.
 
 ### 5. Foreign handles
 
-svara consumes naad's `BiquadFilter`, `NoiseGenerator` and `Lfo` as opaque
-handles. Their internal state is not readable, which is why the glottal state
-companion cannot reproduce the aspiration stream across a restore
-(ADR-0002). Security-wise this is a *containment* property: svara neither
-inspects nor serializes them, so no naad internal state reaches svara's output
-surface.
+svara holds naad's `BiquadFilter`, `NoiseGenerator` and `Lfo` by handle. A filter's
+state never leaves naad: svara neither reads nor serializes it. The noise generator
+and the LFO are read and written through their derived accessors since 3.3.2: a saved
+glottal state carries the noise generator's PRNG cell and the LFO's phase, its
+sample-and-hold value and its PRNG cell, so a restore goes on with the same streams
+(ADR-0002). Each is a plain number that svara writes into the cell or field it came
+from. No handle and no pointer into naad reaches the JSON.
 
 ## Trust boundaries
 

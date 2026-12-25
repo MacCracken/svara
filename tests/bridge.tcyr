@@ -54,7 +54,7 @@ assert_eq(f64_lt(jmid, jlow), 1, "jitter mid < low");
 assert_eq(f64_lt(jmid, jhigh), 1, "jitter mid < high");
 
 # ================================================================
-test_group("vansh: duration scale + stress");
+test_group("shabda: duration scale + stress");
 assert_eq(approx(svara_bridge_duration_scale_from_speech_rate(F64_ONE), F64_ONE, TOL_1EM6), 1, "rate 1 -> 1");
 assert_eq(f64_lt(svara_bridge_duration_scale_from_speech_rate(F64_TWO), F64_ONE), 1, "rate 2 -> <1");
 assert_eq(f64_gt(svara_bridge_duration_scale_from_speech_rate(F64_HALF), F64_ONE), 1, "rate 0.5 -> >1");
@@ -102,4 +102,4 @@ assert_eq(f64_lt(svara_bridge_breathiness_reduction_from_wind(f64_from(10)), F64
 assert_eq(f64_ge(svara_bridge_breathiness_reduction_from_wind(f64_from(20)), 0.2), 1, "wind reduction floored at 0.2");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

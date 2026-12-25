@@ -510,4 +510,4 @@ ph_raw_scan(svara_synthctx_buffer(ctx), csil, sc);
 assert_eq(load64(sc), 0, "ctx silence all zero");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

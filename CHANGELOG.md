@@ -5,6 +5,192 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.15.0] - 2026-12-24 — a context to use again, a stream to stop, and cyrius 6.7.24
+
+Minor release: new functions, asked for by hoosh and shabda, and a move of the toolchain and the
+three dependencies. No function changed its arguments, and svara's own code gives the samples that
+it gave at 3.14.0. Some values of `svara_spectral_analyze` move in the last bits, through hisab. On
+aarch64 some render samples move too, by at most 8.1e-15 of the peak where they were compared,
+through the toolchain's `f64_exp`. On x86_64 none moved.
+
+⚠ **This release needs cyrius 6.7.23 or later**, and hisab 3.6.0, naad 2.3.6 and goonj 2.4.0 with
+it. 3.14.0 needed cyrius 6.7.2. hisab sets the new floor: it returns `f32` values from functions,
+which cyrius 6.7.22 refuses to compile. Measured with a program that has nothing but the bundle and
+the three dependencies. Move the toolchain and the four tags in one step.
+
+**Speed.** Against 3.14.0 on cyrius 6.7.18, the hot paths retire 0.48 to 0.54 of the
+instructions and take 0.46 to 0.59 of the cycles (table below). That is the compiler and naad 2.3.6,
+not a change to svara's own loops. **1,642 assertions / 29 suites.**
+
+### Added
+
+- **`svara_synthctx_reset(ctx, voice, sample_rate)`** makes a context that has rendered as new: what
+  it renders next is what `svara_synthctx_new(voice, sample_rate)` would, sample for sample. At the
+  rate the context already has it allocates nothing, whatever that rate is, so a server that must
+  answer each request alike no longer builds a context for each. Filed by hoosh, which kept 5,440
+  bytes a request.
+- **`svara_sequence_stream(seq, voice, ctx, speed, sink, user)`** is `svara_sequence_render_into` at
+  a speed, for a sink that can end it. A sink that answers a negative number gets no further call,
+  nothing more is synthesized, and the return value is the new **`SVARA_ERR_STOPPED`** (-7). The
+  speed divides each event's duration and the transition window. One that is not a finite number above
+  0 is `SVARA_ERR_INVALID_DURATION`. hoosh had its own copy of the loop for these two.
+  - `svara_sequence_render_into` keeps its contract: it goes on whatever its sink answers.
+- **`svara_phoneme_event_new_a(a, phoneme, duration, stress)`** takes an event from the caller's
+  Allocator. Asked for by shabda, which keeps a copy of the constructor for it.
+- **The parts of a reset, for a source or a tract of your own:** `svara_glottal_restart`,
+  `svara_tract_restart` and `svara_rng_reseed`. Each makes its object as its constructor would, and
+  each constructor is now written over the same code (`svara_glottal_defaults`,
+  `svara_tract_defaults`, `svara_tract_fallback_formant_into`, `svara_voice_to_glottal`).
+- Behind the stream: `svara_seq_min_crossfade_at`, `svara_seq_duration_at` and
+  `svara_seq_stream_at`. Behind the scratch below: `svara_keep_samples`. Behind the formant record
+  below: `svara_tract_record_sized`.
+
+### Fixed
+
+- **Scratch that svara keeps in a global could lie in a caller's arena.** The spectral functions and
+  the prosody contour keep their working buffers between calls, and took them from `alloc`. A
+  program may route `alloc` to an arena of its own (`alloc_push`, cyrius 6.7.19) and take the arena
+  back. svara's next call then wrote over whatever the program had put there: 5,000 of 5,000 words of
+  a block, after `svara_spectral_rms_level` on 5,000 samples. `alloc_reset` had the same effect. The
+  scratch now comes from the stdlib's freelist, which neither reaches, and a buffer that is outgrown
+  is given back.
+- **`svara_spectral_analyze` returns `SVARA_ERR_COMPUTATION` when its magnitudes are refused**
+  memory. It used to end the process inside `vec_push`.
+- **`svara_tract_set_formants` recorded the wrong formants when it was given the tract's own in
+  another order.** Five of them turned round left 2800, 2200, 1600, 2200 and 2800 Hz in the record
+  that `svara_tract_save` reads, for 2800, 2200, 1600, 1000 and 400. The sound was right.
+- **A refused allocation while a tract changes its number of formants** is `SVARA_ERR_COMPUTATION`,
+  with the tract as it was. It used to end the process with a fault.
+- **A new context refused a sequence whose first event is shorter than one sample.**
+  `svara_sequence_render_into` answered `SVARA_ERR_COMPUTATION`, where the same context, once it had
+  streamed anything, rendered the rest of the sequence, as `svara_sequence_render` does. Now both
+  render it, and a sequence with no event as long as a sample is 0 samples and no call.
+- Comments and documents that said what is no longer so:
+  - shabda turns text into phonemes and sets the speaking rate, not vansh;
+  - `svara_sequence_render_into` does not time plosives and affricates its own way (since 3.14.0);
+  - every sequence render voices a tone, not only `svara_sequence_render_planned` (since 3.13.0);
+  - six entry points are instrumented under `-D LOGGING`, not four;
+  - a contour calls hisab from `src/glottal.cyr`, not from `src/prosody.cyr` (since 3.13.0);
+  - svara reads and saves the state of naad's noise generator and LFO, which the threat model called
+    unreadable (since 3.3.2);
+  - ADR-0004 now says that every crossfade shortens the speech;
+  - `svara_sequence_render_into` allocates nothing on a context that has streamed the same sequence,
+    and was not reset to another rate since.
+    Its comment, the 3.8.0 entry below and hoosh's issue said "a sequence as long". That was never
+    enough: after /a a a a/, an equally long /s a n i/ keeps 1,264 bytes, and kept 816 in 3.8.0.
+
+### Changed
+
+- **cyrius 6.7.18 → 6.7.24, hisab 3.5.0 → 3.6.0, naad 2.3.5 → 2.3.6, goonj 2.3.2 → 2.4.0.** With
+  svara's source as it was, 558,719 sweep values were compared on x86_64, and the same ones on
+  aarch64 under qemu:
+  - **On both, 3,661 magnitudes from `svara_spectral_analyze` moved**, through hisab 3.6.0's
+    transform. They are as exact as before. Against a quad-precision transform, over 24 frames
+    (the first 4,096 samples of phonemes 0 to 23, each rendered for 0.1 s, a male voice at 44.1 kHz),
+    the largest error is 1.53e-15 of the frame's largest magnitude and the rms error 8.8e-17, in both
+    releases and on both architectures.
+  - **On x86_64 nothing else moved.** Every sample of every render, every other value and the JSON
+    are the same bits.
+  - **On aarch64, 7,072 audio samples moved too**, by at most 8.1e-15 of the largest sample in their
+    section of the sweep. They are most samples of the two unrounded back vowels, /ɯ/ and /ɤ/, some
+    of one implosive on a context and of one in the pool, and two of the glottal source by itself.
+    Another voice, rate or duration can move others. The JSON is the same bytes.
+  - The cause is `f64_exp`, which is another algorithm on aarch64 since cyrius 6.7.21. svara takes
+    the spectral tilt, the whisper filter, the LF pulse's return and the smoothing from it. Over
+    20,000 tilts from 0 to 40 dB its last bit differs for 2,010, and 19,980 results are correctly
+    rounded now, where 17,974 were. With the old `f64_exp` put back into svara's four calls, all
+    7,072 samples are 3.14.0's again.
+  - The finished release was swept the same way and gives the same counts on both. Its 638 hostile
+    inputs answer as 3.14.0's do on x86_64, and 636 of them were compared on aarch64 and do too. The
+    other two are sequence renders at a rate of 3 GHz, which take too long under qemu.
+- **The JSON decoders refuse what used to hang them.** cyrius 6.7.19 repaired both defects that
+  `svara_validate_json` was written against: the endless loop on a stray `}` and the read past an
+  unterminated key. Keep calling it on text svara did not write: it still refuses more than the
+  decoders do. `tests/hardening.tcyr` now decodes the worst documents.
+- **A sample vec keeps exactly its samples.** `svara_vec_adopt` uses the stdlib's `vec_from_buf`
+  (cyrius 6.7.21) in place of an Allocator of svara's own, and the buffer no longer has to be a power
+  of two. Bytes kept by one call, a male voice at 44.1 kHz, and in brackets by sample:
+
+  | | samples | 3.14.0 | 3.15.0 |
+  |---|---:|---:|---:|
+  | `svara_phoneme_synthesize`, /a/ for 0.1 s | 4,410 | 68,512 (15.5) | 38,200 (8.7) |
+  | `svara_sequence_render_planned`, /a i/ | 9,701 | 135,736 (14.0) | 82,216 (8.5) |
+  | `svara_sequence_render_planned`, /s a n i/ | 15,257 | 136,128 (8.9) | 127,056 (8.3) |
+  | `svara_sequence_render`, /a i/ | 7,496 | 149,728 (20.0) | 144,104 (19.2) |
+  | `svara_sequence_render`, /s a n i/ | 8,642 | 263,400 (30.5) | 201,408 (23.3) |
+  | a warmed batch render, /a n i/ | 12,082 | 131,592 (10.9) | 97,120 (8.0) |
+  | a warmed pool batch, /a s i/ | 12,348 | 131,152 (10.6) | 98,808 (8.0) |
+  | `svara_spectral_analyze` | 1,024 | 16,304 | 4,152 |
+  | the vec itself, beside its samples | | 80 | 24 |
+
+  The vowels are 0.1 s long, /s/ 0.08 and /n/ 0.06. In the renders of events /a/ has primary stress,
+  /i/ secondary and the consonants none.
+  - What 3.14.0 kept depends on the length, since it rounded the output up to a power of two. For
+    /a/ from 0.05 to 0.60 s, in steps of 10 ms, it kept 8.2 to 16.2 bytes a sample, and 3.15.0 keeps
+    8.1 to 9.3.
+  - `svara_sequence_render` also keeps each phoneme's own samples, so it stays above 16.
+
+  `svara_vec_room_bytes(n)` is therefore `n * 8`, and pushing to a vec that svara returned grows it.
+- **A tract keeps one record of its formants when their number changes.** Each change built another,
+  284 bytes on average between six formants and a vowel's five. Now the first change takes room for
+  eight, and those after it take nothing. The derived accessor `SvVocalTract_target_scratch` is now
+  `SvVocalTract_formant_slots`: internal scratch, never documented API.
+- **The field offsets of the per-sample code are `offsetof`**, not numbers written by hand. On cyrius
+  6.7.24 a derived accessor and a load at an offset retire the same instructions, so new code can use
+  either.
+- **`dist/svara.deps` asks for `freelist` and `bayan`.** `cyrius deps` brings them.
+- Programs in `src/`, `tests/`, `benches/`, `examples/` and `scripts/` exit through `SYS_EXIT`, not
+  the number 60, which is another call on agnos.
+- **`scripts/sweep/compare.py --aarch64`** builds both trees for aarch64 and runs them under qemu.
+  A move of the toolchain can change results there and none on x86_64, as this one does.
+- **CI and the release workflow download the cyrius installer and then run it.** In `curl … | sh` a
+  failed download was an empty script, which succeeded. CONTRIBUTING.md gives the same two steps.
+- **The LICENSE notice says version 3 only**, as the manifest always did.
+
+### Speed
+
+3.15.0 on its pins against 3.14.0 on its own (cyrius 6.7.18, naad 2.3.5), counted on x86_64. The
+cycles are the lowest of 7 runs each, in turn, with a load near 4 on 16 threads. All 17 benches were
+timed too, five runs each in turn, and in each the lowest time of 3.15.0 is under the lowest of
+3.14.0. The load rose to 15 meanwhile and the runs scatter, so no time is given.
+
+| | instructions | cycles |
+|---|---:|---:|
+| glottal source | 0.513x | 0.50x |
+| formant bank | 0.492x | 0.49x |
+| tract | 0.505x | 0.51x |
+| the full chain, `svara_tract_synthesize_into` | 0.510x | 0.48x |
+| `svara_phoneme_synthesize`, /a/ | 0.484x | 0.46x |
+| `svara_sequence_render_planned` | 0.524x | 0.57x |
+| the same, toned | 0.535x | 0.59x |
+| tract at Reduced quality | 0.534x | 0.54x |
+| tract at Minimal quality | 0.535x | 0.56x |
+
+The new pins alone gave 0.49 to 0.54 of the instructions. svara's part is the exact vec, which takes
+/a/ from 0.509 to 0.484.
+
+### Tests
+
+- **`tests/reset.tcyr`** (58): a used and reset context against a new one, field by field down to
+  naad's generators and filters, then all 101 phonemes in a row; three voices, two sample rates, and
+  what a reset refuses, which changes nothing. At eight rates from 1,201 Hz to 44.1 kHz a reset at
+  the context's own rate keeps no bytes.
+- **`tests/scratch.tcyr`** (28): the scratch against an arena that is taken back and a default
+  heap that is reset, for the three spectral uses and the contour.
+- **`tests/stream.tcyr`** (84, was 38): the stream at five speeds against a reference
+  that builds the plan another way, at 1.0 against `svara_sequence_render_into`, the speeds it
+  refuses, negative ones over negative durations among them, a sink that stops on its first,
+  third and last call, and a sequence that begins with an event under one sample.
+- **`tests/tract.tcyr`** (48, was 27): the formant record through sixteen changes of length, the
+  tract's own formants in another order, and the 500 Hz fallback against the Rust's values.
+- **`tests/allocrefused.tcyr`** (39, was 23): each allocation of the formant record refused, and
+  each that a stream makes on a context's first sequence.
+- `tests/allocbudget.tcyr`, `tests/hardening.tcyr` and `tests/logging.tcyr` cover the smaller vecs,
+  the decoders and the new entry point.
+- All 29 suites were run on aarch64 too, under qemu, and pass there with the same 1,642 assertions.
+- **100 mutants of the new code, each caught by a suite.** Fourteen passed at first, and the
+  assertions that catch them were added.
+
 ## [3.14.0] - 2026-11-16 — one plosive and one trill, and the quirks lane closed
 
 Minor release: the context path's plosives and trills change, by decision
@@ -1044,8 +1230,9 @@ streaming render hoosh asked for, which makes it a minor. **No existing output m
     nasalization, crossfade lengths and sigmoid crossfade, and the same length. The samples are
     `svara_seq_crossfade` over the segments the caller's context renders, which carries glottal
     and noise state from phoneme to phoneme, so they are not `svara_sequence_render`'s.
-  - **It allocates nothing** on a context that has already streamed a sequence as long. The plan
-    is computed per event, never into a vec. `svara_sequence_render` keeps 63 bytes a sample on
+  - **It allocates nothing** on a context that has already streamed the same sequence.
+    [*Corrected in 3.15.0: this said "a sequence as long", which is not enough.*] The plan is
+    computed per event, never into a vec. `svara_sequence_render` keeps 63 bytes a sample on
     the same sequence, and 127 on hoosh's twelve phonemes.
   - **It refuses before the first sample** anything a later event would refuse: an invalid
     phoneme, a bad duration, a stressed f0 outside 20 to 2,000 Hz, or a phoneme longer than

@@ -5,6 +5,19 @@
 
 ## Version
 
+**3.15.0** (2026-12-24) — **a context to use again, a stream to stop, and cyrius 6.7.24.**
+`svara_synthctx_reset` makes a used context as new and `svara_sequence_stream` renders at a speed
+for a sink that can end it, both asked for by hoosh; `svara_phoneme_event_new_a` is shabda's. The
+scratch that the spectral functions and the prosody contour keep in globals comes from the freelist:
+taken from `alloc`, it could lie in an arena that the caller took back. A sample vec keeps exactly
+its samples, 8 bytes each (`vec_from_buf`). Of 558,719 sweep values, 3,661 magnitudes of
+`svara_spectral_analyze` moved in the last bits with hisab 3.6.0, on x86_64 and on aarch64. On
+x86_64 every sample of every render is the same bits. On aarch64 7,072 audio samples moved, by at
+most 8.1e-15 of the largest in their section: `f64_exp` is another algorithm there since cyrius
+6.7.21. The toolchain and naad 2.3.6 take the hot paths to about half of 3.14.0's instructions on
+x86_64. The consumer floor is cyrius 6.7.23.
+**1,642 assertions / 29 suites**, `cyrius audit` exit 0.
+
 **3.14.0** (2026-11-16) — **one plosive and one trill, and the quirks lane closed.** The last
 3.9.x item, decided by the maintainer in ADR-0017. The context path (the stream, pool, batch
 render and `svara_synthctx_synthesize`) used fixed thirds and no aspiration for plosives, and an
@@ -142,8 +155,8 @@ assertions / 26 suites**, `cyrius audit` exit 0.
 
 **3.8.0** (2026-11-16) — **a streaming sequence render.** `svara_sequence_render_into`
 renders a sequence on the caller's context and passes each sample to a sink as soon as
-no later crossfade can change it. The plan is `svara_sequence_render`'s, and on a warmed
-context it allocates nothing. It holds back the longest fade-in in the plan, because one
+no later crossfade can change it. The plan is `svara_sequence_render`'s, and on a context
+that has already streamed the same sequence it allocates nothing. It holds back the longest fade-in in the plan, because one
 can reach back past the previous phoneme. hoosh's issue is resolved, so no filed issue is
 open. No existing output moves. **1,286 assertions / 26 suites**, `cyrius audit` exit 0.
 
@@ -403,14 +416,14 @@ parity oracle until 3.7.0 retired them; tag `3.6.5` still carries them
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius` — the single
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius` — the single
   source of truth; CI reads it and never hardcodes a version)
-- **Consumer floor**: cyrius **6.7.2**, measured from `dist/svara.cyr`. It is what
-  a consumer needs, and it is lower than the pin.
-- `lib/` holds 42 stdlib files vendored from `~/.cyrius/versions/6.7.18/lib`
-  (sakshi among them since 3.6.4, and `thread` with its 8 companions since 3.6.5,
-  for `tests/concurrency.tcyr` only) plus the 3 dependency bundles. `cyrius.lock`:
-  45 deps locked, 3 commit-pinned.
+- **Consumer floor**: cyrius **6.7.23**, measured from `dist/svara.cyr`. It is what
+  a consumer needs, and hisab 3.6.0 sets it; svara 3.14.0 needed 6.7.2.
+- `lib/` holds 50 stdlib files vendored from `~/.cyrius/versions/6.7.24/lib`
+  (sakshi among them since 3.6.4, `thread` with its 8 companions since 3.6.5, for
+  `tests/concurrency.tcyr` only, and `freelist` since 3.15.0) plus the 3 dependency
+  bundles. `cyrius.lock`: 53 deps locked, 3 commit-pinned.
 - **`cyrfmt` canonical continuation indent is 2 spaces per open-paren level**
   (4 also accepted). 6.5.28 fixed the formatter, which had never tracked
   parentheses; the pre-6.5.28 8-space convention is retired.
@@ -450,7 +463,7 @@ Order: foundation → DSP primitives → excitation/tract → speech-science →
 | L1 | formant.rs | src/formant.cyr | ✅ ported | 41 | svara's own 8× bandpass bank, one record per slot since 3.8.4 (NOT naad); golden coeffs+output verified |
 | L1 | spectral.rs | src/spectral.cyr | ✅ ported | 14 | hisab num_fft interleaved-buffer idiom + Neumaier energy |
 | L2 | glottal.rs | src/glottal.cyr | ✅ ported | 62 | naad-backend (NoiseGenerator + Lfo); golden Rosenberg + from_rd verified; tilt read as Klatt's TL since 3.9.0 (ADR-0012) |
-| L2 | tract.rs | src/tract.cyr | ✅ ported | 27 | naad Notch + BandPass biquads; source-filter feedback; CFG collapsed to naad-backend |
+| L2 | tract.rs | src/tract.cyr | ✅ ported | 48 | naad Notch + BandPass biquads; source-filter feedback; CFG collapsed to naad-backend |
 | L4 | lod.rs | src/lod.cyr | ✅ ported | 15 | Quality predicates (pulled early — tract needs it) |
 | L3 | phoneme.rs | src/phoneme.cyr | ✅ ported | 299 | FULLY ported: inventory + classification + data tables + free synthesis + SynthesisContext. The crate's largest module (2,636 LOC) |
 | L3 | voice.rs | src/voice.cyr | ✅ ported | 36 | VoiceProfile / VocalEffort / EffortParams; presets, builders, formant scaling, effort→glottal |
@@ -468,25 +481,26 @@ pool, batch renderer, bridge maps). The module port is complete.
 
 ## Tests
 
-1,445 `.tcyr` assertions across 27 suites: error / rng / smooth / lod / formant /
+1,642 `.tcyr` assertions across 29 suites: error / rng / smooth / lod / formant /
 spectral / glottal / tract / voice / phoneme / prosody / trajectory / sequence /
 pool / render / bridge / **serde** / **hardening** / **allocbudget** /
-**allocrefused** / **concurrency** / **stream** / **oracle** / **integration** /
-**synthpaths** / **logging** (+ the `svara.tcyr` smoke) — all passing, all lint-clean. One build warning, on purpose:
+**allocrefused** / **scratch** / **concurrency** / **stream** / **reset** /
+**oracle** / **integration** / **synthpaths** / **logging** (+ the `svara.tcyr` smoke) — all passing, all lint-clean. One build warning, on purpose:
 `allocrefused.tcyr` redefines `alloc`, and cyrius reports the duplicate. Run one suite: `cyrius test tests/<mod>.tcyr`;
 the whole tree recursively: `cyrius test tests`. `tests/logging.tcyr` needs
-`./scripts/check-logging.sh` to be exercised with logging ON (51 more
+`./scripts/check-logging.sh` to be exercised with logging ON (57 more
 assertions), because `cyrius test` does not forward `-D`.
 
-Five of them are not plain parity ports and exist for reasons worth knowing:
+These are not plain parity ports and exist for reasons worth knowing:
 
-- **`hardening.tcyr` (212)** — adversarial inputs for the hazard class in
+- **`hardening.tcyr` (219)** — adversarial inputs for the hazard class in
   [ADR-0001](../adr/0001-signed-index-and-float-conversion-hazards.md), and since
   3.6.3 one group per sweep repair. Its discrimination is **measured, not
   asserted**: ten public-API probes re-run against a 3.1.2 checkout on the same
   toolchain give **9 failures** (4 wrong value, 3 process abort, 1 SIGSEGV, 1 hang)
   and 1 control that passes on both sides, and every 3.6.3 group was run against
-  the code with its fix reverted and failed. Re-measure this whenever the group is
+  the code with its fix reverted and failed. Since 3.15.0 it also decodes the documents
+  that hung or overread the decoders through cyrius 6.7.18. Re-measure this whenever the group is
   extended — a group where every line flips is a group whose controls are not
   controls.
 - **`integration.tcyr` (26)** — the 16 Rust integration tests, 10 of which were
@@ -496,24 +510,38 @@ Five of them are not plain parity ports and exist for reasons worth knowing:
   25 more in 3.6.5 when every one of its 210 `#[test]`s was mapped onto the suites. Every expected value is **re-derived from the Rust and cited by line**,
   never taken from running svara. **A suite that ports another suite inherits its
   blind spots** — `svara_tract_set_quality` appeared in no suite or bench at all.
-- **`logging.tcyr` (15 off / 66 on)** — the `-D LOGGING` contract. The OFF half
-  asserts the four instrumented entry points still behave identically, which is
+- **`logging.tcyr` (19 off / 76 on)** — the `-D LOGGING` contract. The OFF half
+  asserts the six instrumented entry points still behave identically, which is
   what proves the `#ifdef` blocks in their return paths changed nothing.
-- **`stream.tcyr` (35, 3.8.0)** — `svara_sequence_render_into`, bit for bit against
+- **`stream.tcyr` (84, 3.8.0)** — `svara_sequence_render_into`, bit for bit against
   `svara_seq_crossfade` over the segments a second context renders, including a
   fade-in that reaches back past the previous phoneme. Its length is
   `svara_sequence_render`'s, and every up-front refusal comes before any sample.
+  Since 3.15.0 also `svara_sequence_stream`: five speeds against a reference that
+  divides the plan itself, 1.0 against `svara_sequence_render_into`, the speeds it refuses,
+  and a sink that stops it on its first, third or last call. And a sequence that begins
+  with an event under one sample, which a new context refused through 3.14.0.
+- **`reset.tcyr` (58, 3.15.0)** — a context that has rendered, then
+  `svara_synthctx_reset`, against a new one: every field a render can read, down to
+  naad's generators and filters, and then all 101 phonemes in a row. At its own rate,
+  at eight rates from 1,201 Hz up, it keeps no bytes. What a new context refuses a reset
+  refuses, and it changes nothing.
+- **`scratch.tcyr` (28, 3.15.0)** — the scratch svara keeps in globals is not in a
+  caller's arena after the arena is taken back, nor on a default heap that is reset;
+  growing it gives the outgrown block back, and a refused growth keeps the old one.
 - **`concurrency.tcyr` (15, 3.6.5)** — threads that share no object render at once.
   The filed repro (four threads, 4,000 renders), then the tract, glottal, prosody
   and spectral paths hammered from two or four threads, each result compared bit
   for bit with one computed alone. Against 3.6.4's source every check fails, up to
   310,349 mismatches. Needs the stdlib `thread` leaf, declared for it alone.
-- **`allocrefused.tcyr` (23, 3.6.4)** — replaces the stdlib `alloc` and refuses
+- **`allocrefused.tcyr` (39, 3.6.4)** — replaces the stdlib `alloc` and refuses
   each allocation naad makes for svara's glottal source and tract, located by
   measured counts, never by written-down indices. A refused naad allocation must
   come back as `SVARA_ERR_COMPUTATION`, not as a handle. Against the unfixed glottal
-  source it reports 0 of 6 and `restore` ends the run.
-- **`allocbudget.tcyr` (105)** — each `_into` variant compared **bit for bit**
+  source it reports 0 of 6 and `restore` ends the run. Since 3.15.0 it also refuses each
+  allocation of a tract's formant slots, which must leave the tract as it was, and each
+  that a stream makes on a context's first sequence.
+- **`allocbudget.tcyr` (124)** — each `_into` variant compared **bit for bit**
   against the allocating function it replaced (exact `assert_eq` on raw f64
   patterns, not tolerances: same arithmetic, same order, so it holds on every
   arch — unlike a stored golden digest, which transcendentals make
@@ -533,7 +561,9 @@ per-call clock overhead: glottal ~43 ns, formant ~73 ns, tract ~114 ns/sample �
 the full glottal → tract chain **≈ 0.15 µs/sample (~150× real-time at 44.1 kHz, 3.8.8)**, measured end to end by `tract synthesize_into` rather than summed — ⚠ `tract process_sample` already contains the formant bank, and summing them double-counted it until 3.5.3. Renders: `/a/`
 ~368 µs, `/s/` ~133 µs, `/ai/` ~424 µs, 3-phoneme sequence ~1.45 ms,
 `render_planned` ~9.75 ms (~12.2 ms toned) (x86_64, 2026-11-16, cyrius 6.7.18,
-svara 3.8.8, lowest of three runs interleaved with 3.8.2's). The four Rust benches with no counterpart
+svara 3.8.8, lowest of three runs interleaved with 3.8.2's). 3.15.0 retires about half of
+3.14.0's instructions on those paths (0.48x to 0.54x, and 0.46x to 0.59x of the cycles); it has no
+timer table yet. The four Rust benches with no counterpart
 until 3.8.2 are in: the tract at Reduced and Minimal quality, a female /a/ and a
 10-phoneme sequence.
 
@@ -545,20 +575,20 @@ time in this codebase needs the same treatment.
 
 ## Quality gate
 
-All green on the 6.7.18 pin:
+All green on the 6.7.24 pin:
 
 | Gate | Command | Result |
 |---|---|---|
-| fmt | `cyrfmt --check <f>` | clean (46 files) |
+| fmt | `cyrfmt --check <f>` | clean (48 files) |
 | lint | `cyrlint <f>` | 0 warnings, 0 untracked deferrals |
-| docs | `cyrdoc --check <f>` | 0 undocumented (391 public fns across 18 modules, plus `tests/` and `benches/`) |
-| tests | `cyrius test tests` / bare `cyrius test` | 27/27 suites, 1,445 assertions |
+| docs | `cyrdoc --check <f>` | 0 undocumented (406 public fns across 18 modules, plus `tests/` and `benches/`) |
+| tests | `cyrius test tests` / bare `cyrius test` | 29/29 suites, 1,642 assertions |
 | **examples** | `cyrius build examples/*.cyr` + run | 5/5 build and run (CI) |
 | **tests/benches lint** | `cyrfmt --check` + `cyrlint` per file | `cyrius audit` walks these now, but its lint leg sums warnings only; this step also fails on untracked deferrals |
-| **logging** | `./scripts/check-logging.sh` | builds + passes with AND without `-D LOGGING` (51 more assertions on) |
+| **logging** | `./scripts/check-logging.sh` | builds + passes with AND without `-D LOGGING` (57 more assertions on) |
 | **CI** | `.github/workflows/ci.yml` | runs audit · fuzz · deny · pin-check · distlib-current |
 | fuzz | `cyrius fuzz` (+ `--poison`, `--bounds`) | 2,400 cases in 15 groups over the public API, 0 failures in each mode; each JSON case also decodes 8 byte-damaged documents that `svara_validate_json` accepts; replay one with `./fz <case>` |
-| coverage | `cyrius coverage --exec` | 273/307 fns executed (88%); logging's 16 need `-D LOGGING`, `svara_alloc_refused` exits, and 17 others no suite enters |
+| coverage | `cyrius coverage --exec` | 376/405 fns executed (92%); logging's 16 need `-D LOGGING`, `svara_alloc_refused` exits, and 12 others no suite enters |
 | deny | `cyrius deny src/main.cyr` | 23 deps, 0 violations |
 | bench | `cyrius bench` | 2/2 bench files, 17 hot-path benches |
 | **aggregate** | **`cyrius audit`** | **exits 0** — but see below |
@@ -597,23 +627,23 @@ this pin `cyrius fmt <file>` **rewrites in place** (it does not print to stdout)
 
 ## Dependencies
 
-Pinned tags as of **3.6.4**; see [`dependency-watch.md`](dependency-watch.md) for
+Pinned tags as of **3.15.0**; see [`dependency-watch.md`](dependency-watch.md) for
 the upgrade policy and the symbols svara actually consumes.
 
 | Dep | Pin | Declared | What svara uses |
 |---|---|---|---|
-| **hisab** | `3.5.0` | `[deps.hisab]` | `num_fft` + `num_neumaier_sum` (spectral.cyr), `calc_monotone_cubic_checked` (prosody.cyr), `ease_in_out_smooth` (phoneme / trajectory / sequence) |
-| **naad** | `2.3.5` | `[deps.naad]` | `filter_biquad_*` + `NAAD_FILTER_NOTCH`/`_BANDPASS` (tract.cyr), `noise_*` + `modulation_lfo_*` + `Lfo_set_depth` + the `NoiseGenerator`/`Lfo` accessors (glottal.cyr) |
-| **goonj** | `2.3.2` | `[deps.goonj]` | nothing directly — the naad bundle references it, so it must resolve from this manifest |
-| **sakshi** | `2.5.10`, the leaf 6.7.18 ships | `[deps].stdlib` (3.6.4; a package through hisab before) | `src/logging.cyr`, only under `-D LOGGING`; also goonj's logging backend |
+| **hisab** | `3.6.0` | `[deps.hisab]` | `num_fft` + `num_neumaier_sum` (spectral.cyr), `calc_monotone_cubic_checked` (glottal.cyr, for the contours), `ease_in_out_smooth` (phoneme / trajectory / sequence) |
+| **naad** | `2.3.6` | `[deps.naad]` | `filter_biquad_*` + `NAAD_FILTER_NOTCH`/`_BANDPASS` (tract.cyr), `noise_*` + `modulation_lfo_*` + `Lfo_set_depth` + the `NoiseGenerator`/`Lfo` accessors, and since 3.15.0 `MODULATION_SH_SEED` + `xorshift32_signed_f32` (glottal.cyr), `naad_is_err` (both) |
+| **goonj** | `2.4.0` | `[deps.goonj]` | nothing directly — the naad bundle references it, so it must resolve from this manifest |
+| **sakshi** | `2.7.1`, the leaf 6.7.24 ships | `[deps].stdlib` (3.6.4; a package through hisab before) | `src/logging.cyr`, only under `-D LOGGING`; also goonj's logging backend |
 
 **stdlib** (`[deps].stdlib`) — syscalls, string, alloc, str, fmt, vec, io, args,
-assert, math, ganita, tagged, result, fnptr, bench, sakshi, and `thread` for
-`tests/concurrency.tcyr` (nothing in `src/` creates a thread). `bayan` + `hashmap` are **opt-in
-via explicit `include`**, not stdlib entries (auto-vendor fails for them); every
-entry file that includes a `#derive(Serialize)` module also includes those two so
-the codecs are callable and warning-free. Consumers of `dist/svara.cyr` need
-neither: the bundle's `# Requires` block names `bayan`.
+assert, math, ganita, tagged, result, fnptr, bench, sakshi, `freelist` for the scratch
+svara keeps in globals, `thread` for `tests/concurrency.tcyr` (nothing in `src/`
+creates a thread), and since 3.15.0 `hashmap` and `bayan`, which carry the JSON
+codecs. An entry file that includes a `#derive(Serialize)` module still includes
+those two itself. Consumers of `dist/svara.cyr` need to name none of them: the
+bundle's `# Requires` block names `freelist` and `bayan`.
 
 > Decision (2026-07-03): glottal's noise + vibrato use the **full naad bundle**
 > (per user choice), pulling goonj + sakshi transitively — maximally faithful to
@@ -628,29 +658,27 @@ diff the used-symbol set against the new bundle before assuming a clean build.
 
 ## Consumers
 
-Six repos vendor `dist/svara.cyr`, read from their manifests on 2026-11-16:
+Six repos name svara in their manifests, read on 2026-12-24:
 
-| Repo | svara | cyrius | naad / hisab / goonj | svara fns called |
+| Repo | svara | cyrius | naad / hisab / goonj | what it calls |
 |---|---|---|---|---|
-| dhvani 2.3.1 | 3.6.3 | 6.7.18 | 2.3.3 / 3.4.1 / 2.3.1 | 5, through `voice_synth` (as of 2026-11-07) |
-| prani 2.1.1 | 3.6.3 | 6.7.18 | 2.3.3 / 3.4.1 / 2.3.1 | 11 (as of 2026-11-07) |
-| hoosh 2.12.3 | 3.6.3 | 6.7.18 | 2.3.3 / 3.4.1 / 2.3.1 | the context path, `POST /v1/audio/speech` |
-| shabda 3.1.1 | 3.6.3 | 6.7.18 | through svara | 7 (as of 2026-11-07) |
-| shabdakosh 3.1.1 | 3.6.3 | 6.7.18 | through svara | none directly |
-| jalwa 1.4.5 | 3.5.5 | 6.6.3 | through dhvani | none directly |
+| dhvani 2.11.3 | 3.14.0 | 6.7.18 | 2.3.5 / 3.5.0 / 2.3.2 | the glottal source, the tract, the phoneme and sequence renders, through `voice_synth` |
+| prani 2.3.3 | 3.14.0 | 6.7.18 | 2.3.5 / 3.5.0 / 2.3.2 | the glottal source, the tract and vowel targets |
+| hoosh 3.0.2 | 3.14.0 | 6.7.24 | 2.3.6 / 3.6.0 / 2.4.0 | the context path, `POST /v1/audio/speech` |
+| shabda 3.2.0 | 3.14.0 | 6.7.18 | through svara | events, sequences and `svara_sequence_render` |
+| shabdakosh 3.2.0 | 3.14.0 | 6.7.18 | through svara | the phoneme numbers and `svara_phoneme_class` |
+| vansh 0.2.0 | 3.14.0 | 6.7.24 | 2.3.5 / 3.6.0 / 2.3.2 | the voices; it speaks through shabda |
 
-Five of the six moved to svara 3.6.3 on cyrius 6.7.18 between 2026-11-07 and
-2026-11-11, so the 3.7.0 gate's stricter reading (a consumer has moved its own pins)
-is met; see the roadmap. jalwa is still below the 6.7.2 floor. None pairs svara 3.6.3
-with naad 2.3.4 or later, which is the pairing 3.6.4 exists for. vansh has no repo here.
+jalwa 1.5.2 gets svara through dhvani and calls nothing of it. A consumer that takes 3.15.0
+moves cyrius (to 6.7.23 or later), hisab, naad and goonj in the same step.
 
 ## Serde — 22 derived types, and a decided boundary
 
 Cyrius ships `#derive(Serialize)` (emits `Type_to_json` / `_from_json` /
 `_from_json_str` over bayan's typed DOM); 6.3.40 added f64-field support.
-**`bayan` is opt-in** — `include "lib/bayan.cyr"` plus `lib/hashmap.cyr`, not a
-`[deps] stdlib` module — so any entry file that includes a deriving module needs
-both, or the codecs are undefined at link.
+**`bayan` is opt-in** — `include "lib/bayan.cyr"` plus `lib/hashmap.cyr` — so any
+entry file that includes a deriving module needs both, or the codecs are undefined at
+link. The manifest names the two since 3.15.0, which vendors them.
 
 The static data tables stay embedded pure functions: a synth library should not carry
 a runtime data file, and they were never serde in the Rust. `Quality` and the other
@@ -688,7 +716,7 @@ divergence. **The lesson generalises: a foreign type lacks a CODEC, not
 necessarily accessors.** Check before concluding a handle is opaque. Still out of
 reach: state held in a buffer rather than a scalar (pink noise's octave array).
 
-Round-trip coverage in `tests/serde.tcyr` (137 assertions). The standard is
+Round-trip coverage in `tests/serde.tcyr` (161 assertions). The standard is
 **behavioural**: a restored sequence renders bit-identical audio, a restored
 context renders the same noise-driven fricative *and a fresh one is asserted not
 to*, a restored tract matches over 512 samples from a clean filter state.
@@ -724,10 +752,10 @@ returns an empty vec. Silently. Use `_from_json_str`.
 
 ## Next
 
-**Sequencing lives in [`roadmap.md`](roadmap.md)**, by release. Do not duplicate that
-list here. The 3.8.x performance lane closed at 3.8.8 and the 3.9.x quirks lane at
-3.14.0; what is left is SIMD and the work blocked upstream. 3.7.0 retired `rust-old/`,
-so a parity question is asked of tag `3.6.5`
+**What is left to do lives in [`roadmap.md`](roadmap.md)**, in order. Do not duplicate
+that list here. It begins with the time that crossfades take away and the level of the
+hissing consonants, which need the maintainer's decision. 3.7.0 retired `rust-old/`, so
+a parity question is asked of tag `3.6.5`
 ([ADR-0011](../adr/0011-retire-rust-old-keep-its-bar.md) has the recipe).
 
 Two things about the current state that the roadmap depends on and that are

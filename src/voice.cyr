@@ -244,11 +244,17 @@ fn svara_voice_copy_into(src, dst) {
 fn svara_voice_create_glottal_source(self, sample_rate) {
     var gs = svara_glottal_new(SvVoiceProfile_base_f0(self), sample_rate);
     if (svara_is_err(gs) == 1) { return gs; }
+    svara_voice_to_glottal(self, gs);
+    return gs;
+}
+
+# to_glottal -- give a source the profile's breathiness, jitter, shimmer and vibrato.
+fn svara_voice_to_glottal(self, gs) {
     svara_glottal_set_breathiness(gs, SvVoiceProfile_breathiness(self));
     svara_glottal_set_jitter(gs, SvVoiceProfile_jitter(self));
     svara_glottal_set_shimmer(gs, SvVoiceProfile_shimmer(self));
     svara_glottal_set_vibrato(gs, SvVoiceProfile_vibrato_rate(self), SvVoiceProfile_vibrato_depth(self));
-    return gs;
+    return 0;
 }
 
 # create_glottal_source_with_effort -- as above + effort model/tilt/scaling. The

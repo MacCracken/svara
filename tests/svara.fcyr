@@ -651,8 +651,8 @@ fn _fz_json_mangle(n) {
 }
 
 # Damage eight fresh documents at byte level, and decode the ones svara_validate_json
-# accepts. cyrius 6.7.18's generated decoder hangs or reads past the end on some
-# damaged documents, which is why the check exists, so an accepted document that
+# accepts. Through cyrius 6.7.18 the generated decoder hung or read past the end on
+# some damaged documents, which is why the check exists, so an accepted document that
 # hangs or faults here is a defect in the check. State types then go through
 # restore. A directly decoded type is only decoded: using one decoded from an
 # incomplete document is outside the contract ADR-0002 sets.

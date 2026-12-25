@@ -91,8 +91,15 @@ took deliberate work: `svara_tract_set_formants` rebuilds the filter *in place*,
 write into caller-owned storage, and the tone contour is built once per event
 rather than once per sample. A growing vec is the same hazard one level up:
 `vec_push` doubles and copies, and the arena keeps every buffer it outgrows. So since
-3.8.3 a render never pushes its samples onto a vec. It renders into a buffer with a
-vec's capacity, and `svara_vec_adopt` makes that buffer the vec's own.
+3.8.3 a render never pushes its samples onto a vec. It renders into a buffer of its own,
+and `svara_vec_adopt` makes that buffer the vec's. Since 3.15.0 the buffer is exactly the
+samples; before, it was a vec's capacity, a power of two.
+
+What svara keeps between calls in a global, the spectral and prosody scratch, comes from
+the stdlib's freelist since 3.15.0, not from `alloc`. A caller may route `alloc` to an
+arena of its own (`alloc_push`) and take the arena back, and the global must not point
+into it (`tests/scratch.tcyr`).
+
 `tests/allocbudget.tcyr` pins the result as marginal arena bytes per sample. See
 [ADR-0001](../adr/0001-signed-index-and-float-conversion-hazards.md) for the
 related allocation-failure discipline.
@@ -106,11 +113,12 @@ identical values in every slot. naad has since measured `f64v256_*` over a
 structure-of-arrays bank at 3.3× on cyrius 6.7.18, so this is worth measuring again.
 See [`../development/roadmap.md`](../development/roadmap.md).
 
-Nor is an accessor free. A `#derive(accessors)` getter retires 2 instructions more than
-the `load64` it stands for, and a setter 6 more than its `store64`, so the per-sample
-path reads and writes fields at `const` offsets declared beside each struct (`SV_GS_*`,
-`SV_VT_*`, `SV_FSLOT_*` …): the bank since 3.8.4, the rest of the chain since 3.8.5.
-Everything else keeps the accessors, and a test pins each offset to its field.
+Nor was an accessor free. Through cyrius 6.7.22 a `#derive(accessors)` getter retired 2
+instructions more than the `load64` it stands for, and a setter 6 more than its
+`store64`, so the per-sample path reads and writes fields at `const` offsets declared
+beside each struct (`SV_GS_*`, `SV_VT_*`, `SV_FSLOT_*` …): the bank since 3.8.4, the rest
+of the chain since 3.8.5. From 6.7.23 both forms retire the same instructions, so new
+code can use either. Since 3.15.0 each field offset is an `offsetof`, and a test pins it.
 
 ## Precision and performance
 
@@ -121,11 +129,12 @@ Everything else keeps the accessors, and a test pins each offset to its field.
   zeroed coefficients and contribute nothing, so since 3.8.2 the bank skips them while
   that is provably exact (no coefficients there, and finite input). Through 3.8.3 the
   slots were the Rust's structure of arrays, seven parallel buffers. Since 3.8.4 each
-  slot is one 56-byte record read at `const` offsets (`SV_FSLOT_*`), not through
-  derived accessors, which cost a jump and 2 to 6 instructions each on cyrius 6.7.18.
+  slot is one 56-byte record read at `const` offsets (`SV_FSLOT_*`).
 - **Measured**: glottal ~43 ns/sample, formant ~73 ns, tract ~114 ns; the full
   glottal → tract chain **≈ 0.15 µs/sample**, about **150× real-time** at 44.1 kHz
-  on one core (x86_64, cyrius 6.7.18, svara 3.8.8; 3.8.2 measured 0.18 µs).
+  on one core (x86_64, cyrius 6.7.18, svara 3.8.8; 3.8.2 measured 0.18 µs). 3.15.0 on
+  cyrius 6.7.24 retires 0.51x of 3.14.0's instructions for it and takes 0.48x of its cycles;
+  the time was not measured again.
 
   ⚠ **The chain is measured end to end, not summed.** `tract process_sample`
   already contains the formant bank, so adding the three per-unit rows
@@ -153,7 +162,10 @@ dropped rather than maintained unbuilt.
 ## Consumers
 
 - **dhvani** — voice AI shell (orchestration, I/O, voice management)
-- **vansh** — voice shell TTS/STT
+- **shabda** — text → phoneme events, and the speaking rate
+- **hoosh** — speech over HTTP, on the context path
+- **prani** — creature voices, on the glottal source and the tract
+- **vansh** — a talking program, through shabda
 - **bhava** — emotion → prosody parameter mapping, via `bridge.cyr`
 - any AGNOS component needing speech synthesis
 

@@ -1,0 +1,171 @@
+# scratch.tcyr -- svara's module scratch outlives the caller's allocator (3.15.0).
+#
+# The spectral queries and a contour of more than 64 points work in buffers that svara
+# keeps in globals and grows on demand. Through 3.14.0 those came from `alloc`. A
+# caller that routed `alloc` to an arena (alloc_push, cyrius 6.7.19) around such a
+# call, and then took the arena back, left the global pointing into it, and svara's
+# next call wrote its scratch over whatever the caller had put there. alloc_reset did
+# the same on the default heap.
+#
+# Each check here grows a scratch inside an arena, resets the arena, gives the whole
+# of it to a caller's block, and calls svara again: the block must keep its bytes.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "src/error.cyr"
+include "src/rng.cyr"
+include "src/smooth.cyr"
+include "src/lod.cyr"
+include "src/formant.cyr"
+include "src/spectral.cyr"
+include "src/glottal.cyr"
+include "src/prosody.cyr"
+
+alloc_init();
+var SR = f64_from(44100);
+var ARENA_BYTES = 1048576;
+var PATTERN = 0x5A5A5A5A5A5A5A5A;
+var arena = arena_allocator(ARENA_BYTES);
+
+# A vec of n samples of a 220 Hz sine.
+#must_use
+fn sc_sine(n) {
+    var v = vec_new();
+    var i = 0;
+    while (i < n) {
+        vec_push(v, f64_sin(f64_div(f64_mul(f64_from(i * 440), F64_PI), SR)));
+        i = i + 1;
+    }
+    return v;
+}
+
+# A contour of n evenly spaced points that climbs from 1.0 to 2.0.
+#must_use
+fn sc_contour(n) {
+    var pts = vec_new();
+    var i = 0;
+    while (i < n) {
+        var t = f64_div(f64_from(i), f64_from(n - 1));
+        vec_push(pts, svara_pt_new(t, f64_add(F64_ONE, t)));
+        i = i + 1;
+    }
+    return svara_prosody_make(pts, F64_ONE, F64_ONE);
+}
+
+var sine = sc_sine(5000);
+var contour = sc_contour(500);
+var spectrum = 0;
+
+# Call one of the four functions that keep scratch. Its first value.
+#must_use
+fn sc_query(which) {
+    if (which == 0) { return svara_spectral_rms_level(sine); }
+    if (which == 1) { return svara_prosody_f0_at(contour, 0.3); }
+    if (which == 2) { return svara_spectrum_total_energy(svara_spectral_analyze(sine, SR)); }
+    return vec_get(svara_spectrum_estimate_formants(spectrum, 3), 0);
+}
+
+var level = 0;
+var SC_FIRST = 0;    # what the call inside the arena gave
+
+# Call query `which` with `alloc` routed to the arena, reset the arena, hand all of it
+# to a block of PATTERN and call again. The number of the block's words that changed,
+# or -1 when the second call does not give what the first did.
+#must_use
+fn sc_overwritten(which) {
+    if (alloc_push(arena) != 0) { return 0 - 1; }
+    SC_FIRST = sc_query(which);
+    if (alloc_pop() != 0) { return 0 - 1; }
+    reset_via(arena);
+    var block = alloc_via(arena, ARENA_BYTES);
+    if (block == 0) { return 0 - 1; }
+    var i = 0;
+    while (i < ARENA_BYTES / 8) { store64(block + i * 8, PATTERN); i = i + 1; }
+    if (sc_query(which) != SC_FIRST) { return 0 - 1; }
+    var bad = 0;
+    i = 0;
+    while (i < ARENA_BYTES / 8) {
+        if (load64(block + i * 8) != PATTERN) { bad = bad + 1; }
+        i = i + 1;
+    }
+    reset_via(arena);
+    return bad;
+}
+
+# ================================================================
+test_group("scratch that grew inside a caller's arena is not in it afterwards");
+# ================================================================
+assert_eq(alloc_push(arena), 0, "control: the arena takes over alloc");
+var probe = alloc(64);
+assert_eq(alloc_scope_used(), 64, "control: and serves it");
+assert_eq(alloc_pop(), 0, "control: and gives it back");
+reset_via(arena);
+# Nothing has used the scratch yet, so each first call has to grow it.
+assert_eq(sc_overwritten(0), 0, "rms_level");
+# 5,000 samples of a 220 Hz sine are 24.94 periods: 1/sqrt(2) within one part in 300.
+assert_eq(f64_lt(f64_abs(f64_sub(SC_FIRST, 0.70710678118654752)), 0.003), 1, "control: and it is a sine's level");
+assert_eq(sc_overwritten(1), 0, "a contour of 500 points");
+assert_eq(f64_lt(f64_abs(f64_sub(SC_FIRST, 1.3)), 0.000001), 1, "control: and it is the line's 1.3 at 0.3");
+assert_eq(sc_overwritten(2), 0, "analyze");
+assert_eq(f64_gt(SC_FIRST, 0), 1, "control: and the spectrum has energy");
+spectrum = svara_spectral_analyze(sine, SR);
+assert_eq(sc_overwritten(3), 0, "estimate_formants");
+# The bins are 44100 / 8192 = 5.4 Hz apart.
+assert_eq(f64_lt(f64_abs(f64_sub(SC_FIRST, f64_from(220))), f64_from(6)), 1,
+  "control: and the first peak is the sine's");
+
+# ================================================================
+test_group("growing keeps one block, and a refused growth keeps the old one");
+# ================================================================
+var longer = sc_sine(20000);
+var longest = sc_sine(40000);
+# The freelist counts live blocks among those it handed out in poison mode.
+var on = fl_poison_enable();
+level = svara_spectral_rms_level(longer);
+assert_eq(fl_live_count(), 1, "control: the count sees the block a growth takes");
+assert_eq(svara_spectral_rms_level(longest) != level, 1, "control: a longer sine has another level");
+assert_eq(fl_live_count(), 1, "the next growth gives that block back");
+var energy20 = svara_spectrum_total_energy(svara_spectral_analyze(longer, SR));
+assert_eq(fl_live_count(), 2, "control: and the transform's block is counted too");
+assert_eq(fl_fail_after(0), 0, "control: the freelist refuses from here on");
+assert_eq(svara_spectral_analyze(longest, SR), SVARA_ERR_COMPUTATION, "analyze reports a refused growth");
+assert_eq(fl_live_count(), 2, "which gives nothing back");
+assert_eq(svara_spectrum_total_energy(svara_spectral_analyze(longer, SR)), energy20,
+  "so what fits the old block still comes out the same");
+var unref = fl_fail_after(0 - 1);
+assert_eq(svara_is_err(svara_spectral_analyze(longest, SR)), 0, "and analyze grows once it may");
+var off = fl_poison_disable();
+assert_eq(svara_keep_samples(0, 0), 0, "no samples are no block");
+assert_eq(svara_keep_samples(0, 0 - 0x1FFFFFFFFFFFFFFF), 0, "nor is a count below 0 whose size wraps to 8 bytes");
+assert_eq(svara_keep_samples(0, SV_MAX_SAMPLES + 1), 0, "nor are more than SV_MAX_SAMPLES");
+# The magnitudes are the result's own, from `alloc`: 4,097 of them do not fit 1 KB.
+var small = arena_allocator(1024);
+assert_eq(alloc_push(small), 0, "control: a 1 KB arena takes over alloc");
+var refused = svara_spectral_analyze(sine, SR);
+assert_eq(alloc_pop(), 0, "control: and gives it back");
+assert_eq(refused, SVARA_ERR_COMPUTATION, "analyze reports magnitudes it has no room for");
+
+# ================================================================
+test_group("scratch is not on a default heap that is reset");
+# ================================================================
+# Everything above dies at the reset, the inputs too; svara's scratch must not.
+alloc_reset();
+var heap = alloc(ARENA_BYTES);
+var hi = 0;
+while (hi < ARENA_BYTES / 8) { store64(heap + hi * 8, PATTERN); hi = hi + 1; }
+sine = sc_sine(5000);
+contour = sc_contour(500);
+spectrum = svara_spectral_analyze(sine, SR);
+level = sc_query(0);
+var f0 = sc_query(1);
+var energy = sc_query(2);
+var peak = sc_query(3);
+var hbad = 0;
+hi = 0;
+while (hi < ARENA_BYTES / 8) { if (load64(heap + hi * 8) != PATTERN) { hbad = hbad + 1; } hi = hi + 1; }
+assert_eq(hbad, 0, "four queries leave the first megabyte handed out after it alone");
+assert_eq(f64_lt(f64_abs(f64_sub(level, 0.70710678118654752)), 0.003), 1, "control: and are right");
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

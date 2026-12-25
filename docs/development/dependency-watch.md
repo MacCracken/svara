@@ -11,30 +11,32 @@ Track upstream dependencies for updates, breaking renames, and compatibility.
 
 | Dep | Pin | What svara consumes |
 |-----|-----|---------------------|
-| [hisab](https://github.com/MacCracken/hisab) | 3.5.0 | `num_fft`, `num_neumaier_sum` (spectral.cyr) · `calc_monotone_cubic_checked` (prosody.cyr) · `ease_in_out_smooth` (phoneme / trajectory / sequence) |
-| [naad](https://github.com/MacCracken/naad) | 2.3.5 | `filter_biquad_new/process_sample/set_params/reset` + `NAAD_FILTER_NOTCH` / `NAAD_FILTER_BANDPASS` (tract.cyr) · `noise_new`/`noise_next_sample` + `NOISE_WHITE`, `modulation_lfo_new/next_value/set_frequency` + `MODULATION_LFO_SINE` + `Lfo_set_depth` (glottal.cyr) · the `NoiseGenerator` and `Lfo` accessors (glottal save/restore) |
-| [goonj](https://github.com/MacCracken/goonj) | 2.3.2 | **nothing directly** — the naad bundle references it, so it must resolve from svara's manifest |
+| [hisab](https://github.com/MacCracken/hisab) | 3.6.0 | `num_fft`, `num_neumaier_sum` (spectral.cyr) · `calc_monotone_cubic_checked` + `HSB_ERR_ALLOC` (glottal.cyr since 3.13.0, for the contours) · `ease_in_out_smooth` (phoneme / trajectory / sequence) |
+| [naad](https://github.com/MacCracken/naad) | 2.3.6 | `filter_biquad_new/process_sample/set_params/reset` + `NAAD_FILTER_NOTCH` / `NAAD_FILTER_BANDPASS` (tract.cyr) · `noise_new`/`noise_next_sample` + `NOISE_WHITE`, `modulation_lfo_new/next_value/set_frequency` + `MODULATION_LFO_SINE` + `Lfo_set_depth` (glottal.cyr) · `MODULATION_SH_SEED` + `xorshift32_signed_f32` (`svara_glottal_restart`, which gives the LFO a new one's sample-and-hold state) · the `NoiseGenerator` and `Lfo` accessors (glottal save/restore/restart) · `naad_is_err` (both files) |
+| [goonj](https://github.com/MacCracken/goonj) | 2.4.0 | **nothing directly** — the naad bundle references it, so it must resolve from svara's manifest |
 
 ## The stdlib leaf svara calls directly
 
 | Dep | Version | What svara uses |
 |-----|-----|---------------------|
-| [sakshi](https://github.com/MacCracken/sakshi) | 2.5.10, the leaf cyrius 6.7.18 ships | `src/logging.cyr` — levels, spans, `sakshi_err_at_span`, **only under `-D LOGGING`**. Declared in `[deps].stdlib` since 3.6.4. Through 3.6.3 it was a commit-pinned package that arrived through hisab's `[deps.sakshi]`; hisab 3.4.2 dropped that package, and a consumer that still declares one gets `warning: refusing to overwrite stdlib leaf 'sakshi'` on every build. goonj's sidecar names the leaf too, as its logging backend. |
+| [sakshi](https://github.com/MacCracken/sakshi) | 2.7.1, the leaf cyrius 6.7.24 ships | `src/logging.cyr` — levels, spans, `sakshi_err_at_span`, **only under `-D LOGGING`**. Declared in `[deps].stdlib` since 3.6.4. Through 3.6.3 it was a commit-pinned package that arrived through hisab's `[deps.sakshi]`; hisab 3.4.2 dropped that package, and a consumer that still declares one gets `warning: refusing to overwrite stdlib leaf 'sakshi'` on every build. goonj's sidecar names the leaf too, as its logging backend. |
 
-Pins are chosen to match what the bundles themselves pin — naad 2.3.5 pins hisab
-3.5.0 and goonj 2.3.2, and goonj 2.3.2 pins hisab 3.5.0 — so a downstream consumer
-(dhvani / vansh) that bundles svara **and** naad **and** hisab in one flat
+Pins are chosen to match what the bundles themselves pin — naad 2.3.6 pins hisab
+3.6.0 and goonj 2.4.0, and goonj 2.4.0 pins hisab 3.6.0 — so a downstream consumer
+(dhvani / hoosh) that bundles svara **and** naad **and** hisab in one flat
 namespace gets a coherent set rather than two versions of the same symbol.
 
 ## Toolchain
 
 The Cyrius pin in `cyrius.cyml [package].cyrius` is the single source of truth.
 CI reads it and hands it to the canonical installer — never hardcode a version in
-YAML. Bumping it re-vendors the 42 stdlib files in `lib/` via `cyrius deps`. Nine of
+YAML. Bumping it re-vendors the 50 stdlib files in `lib/` via `cyrius deps`. Nine of
 them are `thread` and its companions (`sync`, `mmap`, `thread_local` and the
 platform variants), declared since 3.6.5 for `tests/concurrency.tcyr` alone. Nothing
 in `src/` or `dist/svara.cyr` creates a thread, so consumers do not need them. The
 locks in `src/error.cyr` use `lib/atomic.cyr`, which `alloc` already includes.
+`freelist` is declared since 3.15.0 for the scratch that svara keeps in globals, and the
+bundle needs it. `hashmap` and `bayan`, for the JSON codecs, are declared since then too.
 
 `cyrius deps` keeps old commit rows in `cyrius.lock` beside the new ones, and leaves
 stdlib files the pin no longer declares. Regenerate from clean on a bump, then
@@ -49,12 +51,13 @@ cyrius deps --locked
 
 For a matched set, read each sibling's `cyrius` pin with `git show <tag>:cyrius.cyml`.
 sakshi follows what hisab declares and what the toolchain bundles, not the newest
-tag: 2.5.9 and 2.5.10 also pin 6.7.9, but 6.7.9 bundles 2.5.8. At 6.7.18 the newest
-tag and the bundled copy agree on 2.5.10.
+tag: 2.5.9 and 2.5.10 also pin 6.7.9, but 6.7.9 bundles 2.5.8. 6.7.24 bundles 2.7.1.
 
 **Measure the consumer floor at each bump.** It is not the pin. Build a from-scratch
 consumer of `dist/svara.cyr` on older toolchains and record the first that works.
-It is **cyrius 6.7.2** as of 3.6.4, re-measured at 3.6.1 and 3.6.4.
+It is **cyrius 6.7.23** as of 3.15.0, and hisab 3.6.0 sets it: on 6.7.22 its `f32`
+return types do not compile. On 6.7.23 the consumer builds and runs. It was 6.7.2 from
+3.6.4 to 3.14.0.
 
 ## The failure mode this file exists to catch
 
@@ -69,9 +72,10 @@ system to disambiguate, so upstream de-collision work arrives as bare renames:
 | naad 2.2.0 | `VOICE_*` → `NAAD_VOICE_*` | no |
 | naad 2.2.0 | `lerp` / `rms` / `peak` / `normalize` / `chromagram` / `crossfade_equal_power` → `naad_*` | no |
 | naad 2.2.0 | `white_noise_sample`, `U32_MAXF` removed | no |
-| hisab 3.4.0 | `calc_monotone_cubic` → `calc_monotone_cubic_checked(…, out)`, one of 27 retired names | **yes** — `prosody.cyr` |
+| hisab 3.4.0 | `calc_monotone_cubic` → `calc_monotone_cubic_checked(…, out)`, one of 27 retired names | **yes** — `prosody.cyr`, in `glottal.cyr` since 3.13.0 |
 | naad 2.3.4 | `power_spectrum` → `naad_power_spectrum` (it collided with abaco 2.8.0) | no |
 | hisab 3.5.0 | 16 names retired, 23 `public var` constants turned into enum members | no |
+| hisab 3.6.0 | `srgb_to_linear`, `linear_to_srgb`, `premultiply_alpha`, `unpremultiply_alpha` → `hisab_*`; its own `f64_fmod` and `f64_copysign` dropped | no |
 
 These break the **build**, which is the good case. The dangerous case is a rename
 that silently *agrees* — naad renamed all eight `FILTER_*` constants precisely
@@ -99,7 +103,13 @@ sentinel was negative. Their suites stayed green over the resulting aborts. Comp
 values old tree against new, and push NaN, ±inf and out-of-range inputs through the
 public entry points, one process per case. Compare the JSON too: a sample sweep
 never sees a serialization change, and bayan moves with the toolchain, not with a
-pin in `cyrius.cyml`. `scripts/sweep/compare.py <tag>` does all of this.
+pin in `cyrius.cyml`. `scripts/sweep/compare.py <tag>` does all of this on x86_64.
+
+**Run it a second time with `--aarch64`.** On x86_64 the compiler makes `f64_exp` from
+the CPU's own x87 instructions, and on aarch64 it calls a function of the stdlib, so a
+toolchain can change it there alone. cyrius 6.7.21 did. At 3.15.0 the x86_64 sweep moved
+no audio sample, and the aarch64 one moved 7,072, by up to 8.1e-15 of the peak. Do not
+write "no output moves" from the first run alone.
 
 A timing gap on a loaded machine is not evidence. Check it with retired
 instructions, which do not depend on load. Equal instructions and a small cycle
@@ -135,7 +145,7 @@ A replacement can change meaning as well as spelling. The old
 real 0.0. The new form split the two, and the migration fixed a parity bug, so read
 what a replacement returns before renaming the call.
 
-Then run the gate: `cyrius audit` (green as of the 6.7.18 pin), plus the two
+Then run the gate: `cyrius audit` (green as of the 6.7.24 pin), plus the two
 things it does **not** cover — `./scripts/check-logging.sh` (it cannot pass `-D`)
 and the untracked-deferral count from `cyrlint` over `tests/` and `benches/` (its
 lint leg sums warnings only). Both run in CI.
@@ -146,11 +156,12 @@ lint leg sums warnings only). Both run in CI.
 - `cyrius fuzz` drives the public API since 3.6.3: `tests/svara.fcyr` runs 2,400
   cases in 15 groups, and passes under `--poison` and `--bounds` too. A failing case
   replays alone with `./fz <case>`. Its JSON group keeps to documents a well-formed
-  writer can produce, because the cyrius 6.7.18 derive decoder never returns on a
-  vec of structs holding a stray `}` (see `docs/audit/2026-11-07-audit.md`). Each
+  writer can produce, because through cyrius 6.7.18 the derive decoder never returned
+  on a vec of structs holding a stray `}` (see `docs/audit/2026-11-07-audit.md`). Each
   JSON case then damages 8 documents byte by byte and decodes only the ones
-  `svara_validate_json` accepts. When a cyrius release fixes the decoder, rerun the
-  repro in its issue file against that release.
+  `svara_validate_json` accepts. cyrius 6.7.19 fixed the decoder: with that check taken
+  out, the target hung at 6.7.18 and ran all 2,400 cases clean at 6.7.24 (2026-12-24).
+  `tests/hardening.tcyr` decodes the worst documents on every run.
 - The toolchain installer verifies a published SHA256 (CVE-21) and, where present,
   an Ed25519 signature over `SHA256SUMS` (CVE-13). Both CI workflows install
   through it rather than hand-rolling `curl` + `tar`.

@@ -24,7 +24,7 @@ AGNOS audio stack: glottal excitation, formant filtering, the vocal tract, and
 the speech-science layer above them (a 101-phoneme inventory, coarticulation,
 prosody, trajectory planning).
 
-What svara deliberately does **not** own: text→phoneme conversion (vansh), audio
+What svara deliberately does **not** own: text→phoneme conversion (shabda), audio
 I/O and mixing (dhvani), room acoustics (goonj), generic DSP primitives (naad),
 and affect modelling (bhava). It takes scalars in and returns samples — no I/O,
 no files, no network. Sibling components reach it through the 19 dependency-free

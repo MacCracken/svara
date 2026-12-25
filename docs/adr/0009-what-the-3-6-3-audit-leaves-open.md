@@ -159,6 +159,14 @@ without formants. Every path that retargets as it goes now keeps the bank's stat
   after cyrius fixes the decoder: what it refuses is still text svara never
   writes.
 
+  **Update, 2026-12-24 (3.15.0): cyrius 6.7.19 fixed both.** At 6.7.24, the pin since
+  3.15.0, the decoders of the tract state, the sequence and the contour answer 0 for a
+  stray `}` where 6.7.18's never returned, and the one of a voice profile answers 0 for
+  an unterminated key where 6.7.18's took a value from the next allocation
+  (`tests/hardening.tcyr`). The fuzz
+  target with the check taken out ran all 2,400 cases clean at 6.7.24, and at 6.7.18 it
+  hung. The check stays, for the reason above.
+
 ### Corrections to earlier records
 
 - ADR-0002's decision 2 lists `Spectrum` among the types that do not serialize. It

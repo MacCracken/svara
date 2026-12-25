@@ -1,6 +1,6 @@
 # bridge.cyr -- dependency-free ecosystem-integration glue.
 # Ports rust-old/src/bridge.rs. Pure scalar maps converting upstream AGNOS crate
-# outputs (bhava emotion, vansh TTS, prani creature, goonj acoustics, badal
+# outputs (bhava emotion, shabda TTS, prani creature, goonj acoustics, badal
 # weather) into svara synthesis parameters, without depending on those crates.
 # f32 -> f64 throughout; non-integer constants are Cyrius float literals.
 #
@@ -50,7 +50,7 @@ fn svara_bridge_f0_range_scale_from_arousal(arousal) {
     return f64_add(0.6, f64_mul(1.2, a));
 }
 
-# ---- vansh (TTS) ----
+# ---- shabda (TTS) ----
 # duration_scale_from_speech_rate -- 1/rate clamped [0.3,3.0]; 1.0 for rate<=0.
 #must_use
 fn svara_bridge_duration_scale_from_speech_rate(rate) {

@@ -83,7 +83,10 @@ syscall(SYS_EXIT, r);
 
 For real-time use, `svara_synthctx_*` (a reusable tract + glottal + scratch buffer) and
 `svara_pool_*` avoid the per-note allocation the free `svara_phoneme_synthesize` path pays;
-`svara_tract_synthesize_into` renders into a caller-owned buffer.
+`svara_tract_synthesize_into` renders into a caller-owned buffer. A server streams a sequence with
+`svara_sequence_stream`, at any speed and until its sink says stop, and makes the context as new for
+the next request with `svara_synthctx_reset`
+([integration guide](docs/development/integration-guide.md#real-time-streaming)).
 
 ## Building
 
@@ -105,7 +108,7 @@ it is not the consumption path. Consumers pull the distlib bundle instead.
 svara ships as a **distlib bundle**: `cyrius distlib` concatenates the `[lib] modules` listed in
 `cyrius.cyml` — in dependency order, each self-contained, no `include` lines — into
 [`dist/svara.cyr`](dist/svara.cyr), with [`dist/svara.deps`](dist/svara.deps) as a sidecar naming
-the stdlib leaves the fold requires. This is how dhvani and vansh consume svara.
+the stdlib leaves the fold requires. This is how dhvani, hoosh, shabda, prani and vansh consume svara.
 
 A consumer declares svara alongside the deps the bundle resolves against — the bundle does not
 carry them:
@@ -113,34 +116,34 @@ carry them:
 ```toml
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.14.0"
+tag = "3.15.0"
 modules = ["dist/svara.cyr"]
 
 # svara's bundle references these; they resolve from the CONSUMER's manifest.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.5.0"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 
 [deps.naad]
 git = "https://github.com/MacCracken/naad.git"
-tag = "2.3.5"
+tag = "2.3.6"
 modules = ["dist/naad.cyr"]
 
 [deps.goonj]
 git = "https://github.com/MacCracken/goonj.git"
-tag = "2.3.2"
+tag = "2.4.0"
 modules = ["dist/goonj.cyr"]
 ```
 
-Pin exactly these tags: naad 2.3.5 itself pins hisab 3.5.0 and goonj 2.3.2, so a consumer that
+Pin exactly these tags: naad 2.3.6 itself pins hisab 3.6.0 and goonj 2.4.0, so a consumer that
 bundles svara *and* naad *and* hisab in one flat namespace gets a coherent symbol set rather than
-two versions of the same name. The bundle needs **cyrius 6.7.2 or later**, and anything older fails
-at compile time. sakshi is a stdlib leaf: list `"sakshi"` in `[deps].stdlib` if you need it, and
+two versions of the same name. The bundle needs **cyrius 6.7.23 or later**, because hisab 3.6.0
+does, and anything older fails at compile time. sakshi is a stdlib leaf: list `"sakshi"` in `[deps].stdlib` if you need it, and
 do not declare a `[deps.sakshi]` package, which draws a warning on every build since hisab 3.4.2.
 
-`dist/svara.cyr` names what it needs in its own `# Requires` block, so a consumer gets `bayan` and
-the `#derive(Serialize)` JSON codecs without including anything by hand.
+`dist/svara.cyr` names what it needs in its own `# Requires` block, so a consumer gets `freelist`,
+`bayan` and the `#derive(Serialize)` JSON codecs without including anything by hand.
 
 ## Dependencies
 
@@ -150,16 +153,16 @@ for the full consumption map and the flat-namespace rename hazard.
 
 | Dep | Pin | What svara uses |
 |---|---|---|
-| [hisab](https://github.com/MacCracken/hisab) | `3.5.0` | `num_fft` + `num_neumaier_sum` (spectral), `calc_monotone_cubic_checked` (prosody), `ease_in_out_smooth` (phoneme / trajectory / sequence) |
-| [naad](https://github.com/MacCracken/naad) | `2.3.5` | biquads + `NAAD_FILTER_NOTCH`/`_BANDPASS` (tract), noise + LFO (glottal) |
-| [goonj](https://github.com/MacCracken/goonj) | `2.3.2` | nothing directly — the naad bundle references it, so it must resolve |
-| [sakshi](https://github.com/MacCracken/sakshi) | `2.5.10`, stdlib leaf | structured logging under `-D LOGGING` (`src/logging.cyr`); also goonj's logging backend |
+| [hisab](https://github.com/MacCracken/hisab) | `3.6.0` | `num_fft` + `num_neumaier_sum` (spectral), `calc_monotone_cubic_checked` (glottal, for the contours), `ease_in_out_smooth` (phoneme / trajectory / sequence) |
+| [naad](https://github.com/MacCracken/naad) | `2.3.6` | biquads + `NAAD_FILTER_NOTCH`/`_BANDPASS` (tract), noise + LFO (glottal) |
+| [goonj](https://github.com/MacCracken/goonj) | `2.4.0` | nothing directly — the naad bundle references it, so it must resolve |
+| [sakshi](https://github.com/MacCracken/sakshi) | `2.7.1`, stdlib leaf | structured logging under `-D LOGGING` (`src/logging.cyr`); also goonj's logging backend |
 
 **No feature flags**, but one compile-time switch. Cyrius has no feature system, and the port
 collapsed the Rust CFG split: svara carries only the naad-backend path (naad's biquad / noise /
 LFO), with no internal fallback. The Rust's `logging` feature survives as **`-D LOGGING`**, which
 routes tracing through sakshi — off by default and compiled out entirely when off. `SVARA_LOG`
-picks the level; only four coarse entry points are instrumented, never per-sample.
+picks the level; only the six coarse entry points are instrumented, never per-sample.
 
 ```sh
 cyrius build -D LOGGING src/main.cyr build/svara && SVARA_LOG=debug ./build/svara
@@ -184,7 +187,9 @@ More in [`docs/architecture/`](docs/architecture/) and the ADRs under [`docs/adr
 
 A full glottal → tract per-sample chain runs **≈ 0.15 µs/sample** on x86_64 — roughly
 **150× real-time at 44.1 kHz on one core**, measured end to end rather than derived (3.8.8;
-3.8.2 measured 0.18 µs). Per-unit: glottal ~43 ns, formant bank ~73 ns, tract ~114 ns per sample.
+3.8.2 measured 0.18 µs). 3.15.0 retires 0.51x of 3.14.0's instructions for the chain and takes
+0.48x of its cycles; the time was not measured again. Per-unit at 3.8.8: glottal ~43 ns, formant
+bank ~73 ns, tract ~114 ns per sample.
 
 ⚠ Those three do not add up to the chain: `tract process_sample` **already includes** the formant
 bank. Summing them double-counts it, which is how this figure was computed until 3.5.3 — it
@@ -198,20 +203,22 @@ diphthong render is the exception, where 3.1.0's control-rate coefficient update
 0.94 ms) made Cyrius *faster* than Rust, which still re-solves per sample.
 
 Numbers and method: [`docs/benchmarks.md`](docs/benchmarks.md); head-to-head:
-[`docs/benchmarks-rust-v-cyrius.md`](docs/benchmarks-rust-v-cyrius.md); remaining work: SIMD and
-the upstream blockers in [`docs/development/roadmap.md`](docs/development/roadmap.md).
+[`docs/benchmarks-rust-v-cyrius.md`](docs/benchmarks-rust-v-cyrius.md); remaining work:
+[`docs/development/roadmap.md`](docs/development/roadmap.md).
 
 ## Consumers
 
 - **dhvani** — AGNOS audio engine (mixing / effects / playback); pulls `dist/svara.cyr`
-- **vansh** — voice shell (text → phoneme sequences → `svara_sequence_render`); pulls
-  `dist/svara.cyr`
+- **shabda** — turns text into phoneme events, sets the speaking rate, and renders with
+  `svara_sequence_render`; **shabdakosh**, its dictionary, uses the phoneme numbers
+- **hoosh** — speech for its HTTP server, on the context path
+- **prani** — creature voices, on the glottal source and the tract
+- **vansh** — a talking program: it speaks through shabda, in svara's voices
 
-An end-to-end consumer build against the bundle is still an open item (see
-[`docs/development/state.md`](docs/development/state.md) "Next").
+[`docs/development/state.md`](docs/development/state.md#consumers) has the version each one pins.
 
 Sibling projects that svara does *not* depend on are served through the dependency-free bridge
-functions in `src/bridge.cyr` — 19 scalar maps turning **bhava** affect, **vansh** speech rate,
+functions in `src/bridge.cyr` — 19 scalar maps turning **bhava** affect, **shabda** speech rate,
 **prani** creature body size/age, **goonj** acoustics and **badal** weather into svara synthesis
 parameters. See [ADR-0006](docs/adr/0006-scope-boundaries.md) for the boundaries.
 

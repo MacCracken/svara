@@ -18,9 +18,10 @@
 #   FI_ONE   the Nth request only
 #   FI_FROM  the Nth request and every later one (a heap that stays exhausted)
 #
-# Only naad's allocations are refused here. svara's own fixed-size allocations
-# still stop at the null page (ADR-0009, PH-3), which would end the run rather than
-# fail an assertion. They are located by measurement: each constructor's count is
+# Naad's allocations are refused here, those that svara makes when a tract's formant
+# record first changes its length, and a stream's own (3.15.0). svara's other fixed-size
+# allocations still stop at the null page (ADR-0009, PH-3), which would end the run
+# rather than fail an assertion. They are located by measurement: each constructor's count is
 # taken here, so a toolchain whose vec_new allocates differently moves the indices,
 # not the expectations. Every loop has a floor, so it cannot pass by refusing
 # nothing, and a control refuses one past the last request.
@@ -43,6 +44,10 @@ include "src/formant.cyr"
 include "src/glottal.cyr"
 include "src/tract.cyr"
 include "src/voice.cyr"
+include "src/phoneme.cyr"
+include "src/prosody.cyr"
+include "src/trajectory.cyr"
+include "src/sequence.cyr"
 
 var FI_OFF = 0;
 var FI_ONE = 1;
@@ -142,8 +147,8 @@ var t0 = svara_tract_new(SR);
 assert_eq(tract_renders(t0), 1, "an unarmed tract renders");
 
 # ================================================================
-# Each count is taken after the calls above, so the lazily built module scratch
-# (the LF triple, the tract's target scratch) is already in place.
+# Each count is taken after the calls above, so anything that a first call builds
+# once is already in place. svara builds nothing of the kind here since 3.6.5.
 test_group("allocation counts, measured");
 fi_arm(FI_ONE, 0);
 var nz_probe = noise_new(NOISE_WHITE, 42);
@@ -269,6 +274,88 @@ while (k <= sg_last) {
 assert_eq(reported, N_BQ + N_BQ, "every refused biquad allocation returns SVARA_ERR_COMPUTATION");
 
 # ================================================================
+test_group("a refused formant record leaves the tract as it was");
+var three = vec_new();
+k = 0;
+while (k < 3) { vec_push(three, svara_formant_new(f64_from(500 + k * 1000), f64_from(90), F64_HALF)); k = k + 1; }
+fi_arm(FI_ONE, 0);
+var fr_probe = svara_tract_set_formants(svara_tract_new(SR), three);
+var N_FR = fi_disarm() - N_T;
+assert_eq(N_FR >= 2, 1, "the first change of length asks for the slots and the vec");
+var low = svara_tract_new(f64_from(7200));   # on one formant, so a target changes it
+var fits = svara_vowel_target_new(f64_from(300), f64_from(900), f64_from(1800), f64_from(2700), f64_from(3400));
+reported = 0;
+k = 1;
+while (k <= N_FR) {
+    fi_arm(FI_ONE, k);
+    var fr = svara_tract_set_formants(t0, three);
+    var seen_f = fi_disarm();
+    if ((fr == SVARA_ERR_COMPUTATION) & (seen_f >= k)) { reported = reported + 1; }
+    fi_arm(FI_ONE, k);
+    fr = svara_tract_set_formants_from_target(low, fits);
+    seen_f = fi_disarm();
+    if ((fr == SVARA_ERR_COMPUTATION) & (seen_f >= k)) { reported = reported + 1; }
+    k = k + 1;
+}
+assert_eq(reported, 2 * N_FR, "formants and a target: each refusal is SVARA_ERR_COMPUTATION");
+assert_eq(vec_len(SvVocalTract_formants(t0)), 5, "one record keeps its five formants");
+assert_eq(vec_len(SvVocalTract_formants(low)), 1, "the other its one");
+assert_eq(SvFormantBank_count(SvFormantFilter_bank(SvVocalTract_filter(t0))), 5, "and so do the banks");
+assert_eq(SvFormantBank_count(SvFormantFilter_bank(SvVocalTract_filter(low))), 1, "five and one");
+assert_eq(tract_renders(t0) + tract_renders(low), 2, "both render on");
+assert_eq(svara_tract_set_formants(t0, three) + svara_tract_set_formants_from_target(low, fits), 0,
+  "control: with memory both are accepted");
+assert_eq(vec_len(SvVocalTract_formants(t0)) + vec_len(SvVocalTract_formants(low)), 8, "with three and five formants");
+# A restart asks for no record: a tract whose count has changed has its slots. Only a
+# record of five put in by hand, at a rate where a tract starts on one, makes it ask.
+var odd = svara_tract_new(f64_from(7200));
+fi_arm(FI_ONE, 1);
+assert_eq(svara_tract_restart(low) + svara_tract_restart(odd), 0, "two restarts at 7,200 Hz");
+assert_eq(fi_disarm(), 0, "ask for no memory, from five formants or from one");
+SvVocalTract_set_formants(odd, svara_vowel_target_to_formants(fits));
+fi_arm(FI_ONE, 1);
+assert_eq(svara_tract_restart(odd), SVARA_ERR_COMPUTATION, "a record put in by hand asks, and a refusal is reported");
+var seen_o = fi_disarm();
+assert_eq(seen_o >= 1, 1, "control: it did ask");
+
+# ================================================================
+test_group("a refused buffer ends a stream with SVARA_ERR_COMPUTATION");
+# On its first sequence a context takes its copy of the voice, its nasalization and the
+# pending samples, which here grow once.
+# A sink that keeps nothing.
+fn fi_sink(user, samples, count) { return 0; }
+# A context that has rendered one phoneme, longer than the two events below, so that
+# what the phonemes themselves need is in place.
+#must_use
+fn fi_ctx(voice) {
+    var c = svara_synthctx_new(voice, SR);
+    var n = svara_synthctx_synthesize(c, SVARA_PH_VOWEL_A, voice, 0.1, 0);
+    return c;
+}
+var pair = svara_sequence_new();
+svara_sequence_push(pair, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.05, SVARA_STRESS_UNSTRESSED));
+svara_sequence_push(pair, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.05, SVARA_STRESS_UNSTRESSED));
+SvPhonemeSequence_set_transition_window(pair, 0);
+var st_c = fi_ctx(male);
+fi_arm(FI_ONE, 0);
+var st_n = svara_sequence_render_into(pair, male, st_c, &fi_sink, 0);
+var N_ST = fi_disarm();
+assert_eq(st_n > 1984, 1, "control: with memory the two events stream, longer than either");
+assert_eq(N_ST, 4, "on four requests");
+reported = 0;
+k = 1;
+while (k <= N_ST) {
+    st_c = fi_ctx(male);
+    fi_arm(FI_ONE, k);
+    var sr_k = svara_sequence_render_into(pair, male, st_c, &fi_sink, 0);
+    var seen_s = fi_disarm();
+    if ((sr_k == SVARA_ERR_COMPUTATION) & (seen_s == k)) { reported = reported + 1; }
+    if (svara_sequence_render_into(pair, male, st_c, &fi_sink, 0) == st_n) { reported = reported + 1; }
+    k = k + 1;
+}
+assert_eq(reported, 2 * N_ST, "each refusal is reported at once, and the context streams on afterwards");
+
+# ================================================================
 test_group("control: one past the last request refuses nothing");
 fi_arm(FI_ONE, N_G + 1);
 var g_after = svara_glottal_new(F0, SR);
@@ -282,4 +369,4 @@ assert_eq(seen_t2, N_T, "tract_new made exactly the measured requests");
 assert_eq(tract_renders(t_after), 1, "the tract built under the armed stand-in renders");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

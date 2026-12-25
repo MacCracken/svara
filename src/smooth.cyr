@@ -18,12 +18,13 @@ var SV_SMOOTH_EXP_BITS        = 0x7FF0000000000000;   # exponent field: all ones
 struct SvSmoothedParam { current: f64; target: f64; alpha: f64; }
 
 # The offsets of the SvSmoothedParam fields the per-sample code reads and writes (3.8.5).
-# On cyrius 6.7.18 a derived accessor retires 2 instructions more than load64, or 6
-# more than store64, so the per-sample code uses these; everything else keeps the
-# accessors. A test pins each offset to the accessor it stands for.
-const SV_SP_CURRENT = 0;
-const SV_SP_TARGET = 8;
-const SV_SP_ALPHA = 16;
+# Through cyrius 6.7.22 a derived accessor retired 2 to 6 instructions more than a
+# plain load or store, so the per-sample code used these. From 6.7.23 it costs the
+# same, so new code can use either. The compiler supplies each offset (3.15.0), and a
+# test pins it to the accessor it stands for.
+const SV_SP_CURRENT = offsetof(SvSmoothedParam, current);
+const SV_SP_TARGET = offsetof(SvSmoothedParam, target);
+const SV_SP_ALPHA = offsetof(SvSmoothedParam, alpha);
 
 # alpha_from_time -- exp(-1/(time_secs*sample_rate)); 0.0 (instant) if either
 # input is non-positive. Defined before its callers (single-pass). `0` == +0.0.

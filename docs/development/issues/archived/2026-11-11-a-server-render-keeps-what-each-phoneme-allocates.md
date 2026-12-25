@@ -105,7 +105,7 @@ stressed f0, and the sample rate comes from the context.
   consonant. Holding back only the next crossfade changed 2,383 samples of the
   test sentence after they had been sent. The stream holds back the longest
   fade-in in the whole plan instead.
-- **Memory.** On a context that has streamed a sequence as long, a stream keeps 0
+- **Memory.** On a context that has streamed the same sequence, a stream keeps 0
   bytes (`tests/allocbudget.tcyr`). `svara_sequence_render` keeps 63 bytes a sample
   on the same two-vowel sequence.
 - **Refusals come first.** An invalid phoneme, a bad duration or a stressed f0

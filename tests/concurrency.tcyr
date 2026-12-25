@@ -101,7 +101,7 @@ fn cc_render_worker(arg) {
     return 0;
 }
 
-# ---- group 2: the tract's target scratch ---------------------------------------
+# ---- group 2: a tract's formants, one shared scratch through 3.6.4 --------------
 var TRACT_TGT = 0;   # [arg] the VowelTarget that worker retargets to
 var TRACT_REF = 0;   # [arg * 10 + slot * 2] frequency, [+1] bandwidth
 
@@ -379,4 +379,4 @@ assert_eq(cc_stream_hash(), load64(STREAM_REF), "control: a stream alone is dete
 assert_eq(cc_run(&cc_stream_worker, 4), 0, "400 concurrent streams match the one streamed alone");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

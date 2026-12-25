@@ -163,4 +163,4 @@ assert_eq(sq_all_finite(pto), 1, "planned w/ tone finite");
 assert_eq(sq_any_nonsilent(pto), 1, "planned w/ tone non-silent");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

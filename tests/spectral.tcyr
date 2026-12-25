@@ -96,4 +96,4 @@ assert_eq(approx(rms, FRAC_1_SQRT_2, TOL_001), 1, "unit sine RMS ~ 0.7071");
 assert_eq(svara_spectral_rms_level(vec_new()), 0, "empty buffer RMS is 0");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

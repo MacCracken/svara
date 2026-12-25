@@ -5,7 +5,7 @@ description = "svara — formant and vocal synthesis (glottal source, vocal trac
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/svara"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
@@ -43,8 +43,10 @@ modules = [
 # (`num_fft`, since hisab 3.0.0); bench for .bcyr harnesses. sakshi is the
 # logging backend `src/logging.cyr` calls under `-D LOGGING`. It is a stdlib leaf
 # since hisab 3.4.2 dropped its `[deps.sakshi]` package, and svara calls it
-# directly, so it is declared here rather than left to goonj's sidecar. thread is
-# for tests/concurrency.tcyr only: nothing in src/ or the bundle creates a thread.
+# directly, so it is declared here rather than left to goonj's sidecar. freelist holds
+# svara's module scratch (3.15.0). hashmap and bayan carry the generated JSON codecs;
+# naming them here vendors them, and the programs that need them still include them.
+# thread is for tests/concurrency.tcyr only: nothing in src/ or the bundle creates one.
 [deps]
 stdlib = [
     "syscalls",
@@ -64,16 +66,19 @@ stdlib = [
     "bench",
     "sakshi",
     "thread",
+    "freelist",
+    "hashmap",
+    "bayan",
 ]
 
 # hisab (FFT / HComplex / compensated sum / easing / interp) — consumed by
 # spectral.cyr (num_fft, num_neumaier_sum). Pinned to the tag naad uses, for a
 # coherent bundle in downstream consumers (dhvani / vansh) that pull both.
-# 3.5.0 is hisab's newest tag and pins exactly cyrius 6.7.18. It retires 16
-# names and turns 23 constants into enum members; svara uses none of them.
+# 3.6.0 is hisab's newest tag, pins cyrius 6.7.24 and compiles from 6.7.23 on, so it
+# sets the consumer floor. It renames four colour functions, which svara does not use.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.5.0"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 
 # naad — biquad / noise (NoiseGenerator) / LFO (modulation) backends consumed by
@@ -81,16 +86,16 @@ modules = ["dist/hisab.cyr"]
 # bandpass). The dist bundle references goonj (acoustics) + sakshi (logging), which
 # resolve from this manifest; sakshi is the stdlib leaf declared above. Pinned to
 # the released tags naad uses, for a coherent bundle in downstream consumers. naad
-# 2.3.5 and goonj 2.3.2 are their newest tags, and both pin cyrius 6.7.18 and hisab
-# 3.5.0, so all three agree. From naad 2.3.4, `noise_new`, `modulation_lfo_new` and
+# 2.3.6 and goonj 2.4.0 are their newest tags, and both pin cyrius 6.7.24 and hisab
+# 3.6.0, so all three agree. From naad 2.3.4, `noise_new`, `modulation_lfo_new` and
 # `filter_biquad_new` return NAAD_ERR_ALLOCATION for a refused allocation, so every
 # handle svara keeps from them is checked.
 [deps.naad]
 git = "https://github.com/MacCracken/naad.git"
-tag = "2.3.5"
+tag = "2.3.6"
 modules = ["dist/naad.cyr"]
 
 [deps.goonj]
 git = "https://github.com/MacCracken/goonj.git"
-tag = "2.3.2"
+tag = "2.4.0"
 modules = ["dist/goonj.cyr"]

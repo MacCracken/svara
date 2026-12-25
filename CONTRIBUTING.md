@@ -17,11 +17,16 @@ bar is "matches what the Rust did", and diverging from it takes an ADR under
 ## Development Requirements
 
 The Cyrius toolchain, at the version pinned in `cyrius.cyml [package].cyrius`. **That pin is the
-single source of truth** — never hardcode a version in CI YAML, scripts, or docs. Read it and hand
-it to the canonical installer (this is exactly what `.github/workflows/ci.yml` does):
+single source of truth** — never hardcode a version in CI YAML, scripts, or docs. Read it,
+download the canonical installer, and run that with the version, as `.github/workflows/ci.yml`
+does. Do not pipe `curl` into `sh`: a failed download is then an empty script, which succeeds.
 
 ```bash
-CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')" && curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | CYRIUS_VERSION="$CYRIUS_VERSION" sh
+CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+INSTALLER="$(mktemp)"
+curl -sSf --retry 5 --retry-all-errors -o "$INSTALLER" \
+  https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh &&
+  CYRIUS_VERSION="$CYRIUS_VERSION" sh "$INSTALLER"
 ```
 
 That lays out `$HOME/.cyrius/{bin,lib}` — add `$HOME/.cyrius/bin` to `PATH`. It also gives you the

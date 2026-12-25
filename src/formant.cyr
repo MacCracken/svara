@@ -7,10 +7,10 @@
 # svara's own topology, not naad's BiquadFilter). Requires stdlib math/ganita
 # (F64_*, f64_cos/sin builtins, f64_sinh, f64_clamp/lerp) + error.cyr.
 #
-# Cyrius structs have no array fields, so BiquadBankSoa's nine [f32; 8] arrays
-# become nine raw f64 buffers (SVARA_MAX_FORMANTS slots each) held as struct
-# fields; the hot loop indexes them with load64/store64. Formant and VowelTarget
-# derive Serialize; a FormantFilter is rebuilt from its formants (ADR-0002).
+# BiquadBankSoa's nine [f32; 8] arrays are one raw f64 buffer here, with a record for
+# each of the SVARA_MAX_FORMANTS slots since 3.8.4 (SV_FSLOT_*); the hot loop indexes
+# it with load64/store64. Formant and VowelTarget derive Serialize; a FormantFilter is
+# rebuilt from its formants (ADR-0002).
 
 var SVARA_MAX_FORMANTS = 8;   # fixed bank width (unused slots zeroed)
 # A vowel target carries exactly five formants (F1-F5). Any destination vec
@@ -277,10 +277,10 @@ fn svara_formant_biquad_from_trig(cos_omega, sin_omega, sinh_half, out) {
 # pointers. A record puts them behind one, and lets a slot's coefficients be
 # written in place: b0..a2 are in svara_formant_biquad_from_trig's order.
 #
-# ⚠ The record is offsets, not a `#derive(accessors)` struct, on purpose. On
-# cyrius 6.7.18 an accessor is inlined but keeps a jump: a derived setter retires
-# 6 instructions more than a store64, a getter 2 more than a load64. In the bank's
-# loop that was 130 instructions a sample. A const offset costs what a literal does.
+# ⚠ The record is offsets, not a `#derive(accessors)` struct. Through cyrius 6.7.22
+# an accessor cost 2 to 6 instructions more than a plain load or store, which in the
+# bank's loop was 130 a sample. From 6.7.23 it costs the same. The offsets stay: the
+# eight records lie in one block that the loop steps through by SV_FSLOT_BYTES.
 const SV_FSLOT_B0 = 0;
 const SV_FSLOT_B2 = 8;
 const SV_FSLOT_A1 = 16;
@@ -325,15 +325,16 @@ const SV_FSLOT_BYTES = 56;
 struct SvFormantBank { slot; xin1; xin2; count; trig; out_coef; out_dirty; }
 
 # The offsets of the SvFormantBank fields the per-sample code reads and writes (3.8.5).
-# On cyrius 6.7.18 a derived accessor retires 2 instructions more than load64, or 6
-# more than store64, so the per-sample code uses these; everything else keeps the
-# accessors. A test pins each offset to the accessor it stands for.
-const SV_FB_SLOT = 0;
-const SV_FB_XIN1 = 8;
-const SV_FB_XIN2 = 16;
-const SV_FB_COUNT = 24;
-const SV_FB_OUT_COEF = 40;
-const SV_FB_OUT_DIRTY = 48;
+# Through cyrius 6.7.22 a derived accessor retired 2 to 6 instructions more than a
+# plain load or store, so the per-sample code used these. From 6.7.23 it costs the
+# same, so new code can use either. The compiler supplies each offset (3.15.0), and a
+# test pins it to the accessor it stands for.
+const SV_FB_SLOT = offsetof(SvFormantBank, slot);
+const SV_FB_XIN1 = offsetof(SvFormantBank, xin1);
+const SV_FB_XIN2 = offsetof(SvFormantBank, xin2);
+const SV_FB_COUNT = offsetof(SvFormantBank, count);
+const SV_FB_OUT_COEF = offsetof(SvFormantBank, out_coef);
+const SV_FB_OUT_DIRTY = offsetof(SvFormantBank, out_dirty);
 
 # zero a buffer of `n` f64 slots (bump alloc is not zeroed).
 fn svara_formant_zero_buf(buf, n) {
@@ -480,12 +481,13 @@ fn svara_formant_bank_reset(self) {
 struct SvDcBlocker { alpha; x_prev; y_prev; }
 
 # The offsets of the SvDcBlocker fields the per-sample code reads and writes (3.8.5).
-# On cyrius 6.7.18 a derived accessor retires 2 instructions more than load64, or 6
-# more than store64, so the per-sample code uses these; everything else keeps the
-# accessors. A test pins each offset to the accessor it stands for.
-const SV_DC_ALPHA = 0;
-const SV_DC_X_PREV = 8;
-const SV_DC_Y_PREV = 16;
+# Through cyrius 6.7.22 a derived accessor retired 2 to 6 instructions more than a
+# plain load or store, so the per-sample code used these. From 6.7.23 it costs the
+# same, so new code can use either. The compiler supplies each offset (3.15.0), and a
+# test pins it to the accessor it stands for.
+const SV_DC_ALPHA = offsetof(SvDcBlocker, alpha);
+const SV_DC_X_PREV = offsetof(SvDcBlocker, x_prev);
+const SV_DC_Y_PREV = offsetof(SvDcBlocker, y_prev);
 
 # dc_blocker_new -- one-pole DC blocker with its corner near 20 Hz at `sample_rate`.
 #must_use
@@ -522,11 +524,12 @@ fn svara_dc_blocker_reset(self) {
 struct SvFormantFilter { bank; dc; sample_rate; }
 
 # The offsets of the SvFormantFilter fields the per-sample code reads and writes (3.8.5).
-# On cyrius 6.7.18 a derived accessor retires 2 instructions more than load64, or 6
-# more than store64, so the per-sample code uses these; everything else keeps the
-# accessors. A test pins each offset to the accessor it stands for.
-const SV_FF_BANK = 0;
-const SV_FF_DC = 8;
+# Through cyrius 6.7.22 a derived accessor retired 2 to 6 instructions more than a
+# plain load or store, so the per-sample code used these. From 6.7.23 it costs the
+# same, so new code can use either. The compiler supplies each offset (3.15.0), and a
+# test pins it to the accessor it stands for.
+const SV_FF_BANK = offsetof(SvFormantFilter, bank);
+const SV_FF_DC = offsetof(SvFormantFilter, dc);
 
 # The coefficients take sinh(pi * bw / sr), as svara_formant_biquad_coeffs forms
 # it. sinh overflows f64 a little above 710.47, and from there every coefficient is
@@ -712,8 +715,8 @@ fn svara_formant_filter_update(self, formants) {
 }
 
 # process_sample -- bank sum through the DC blocker.
-# One expression so cyrius 6.7 inlines it (3.8.2): its `#inline` takes a body of
-# under 32 tokens with no `var` or control flow. The bank still runs before the
+# One expression so that cyrius inlines it (3.8.2): through 6.7.22 its `#inline` took
+# a body of under 32 tokens with no `var` or control flow. The bank still runs before the
 # DC blocker; reading the blocker's pointer first has no effect on the bank.
 #inline
 fn svara_formant_filter_process_sample(self, input) {

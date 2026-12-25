@@ -1,0 +1,389 @@
+# reset.tcyr -- svara_synthctx_reset, a used context as a new one (3.15.0).
+#
+# Filed by hoosh: a server that must answer each request alike built a context for
+# each, about 5.4 KB on an allocator that never frees. The contract under test:
+# 1. After a reset, every field that a render can read is what svara_synthctx_new
+#    gives, down to the naad generators and biquads behind the source and the tract.
+# 2. So the samples are a new context's, bit for bit, whatever was rendered or set
+#    before: every phoneme class, a tone, nasalization, a changed quality.
+# 3. At the same sample rate it allocates nothing, at any rate and after any formants.
+# 4. What svara_synthctx_new refuses is refused with the same code, and the context
+#    goes on as if it had not been asked.
+# The reference is always a context that svara_synthctx_new built for the comparison.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/hashmap.cyr"
+include "lib/bayan.cyr"
+include "src/error.cyr"
+include "src/rng.cyr"
+include "src/smooth.cyr"
+include "src/lod.cyr"
+include "src/formant.cyr"
+include "src/glottal.cyr"
+include "src/tract.cyr"
+include "src/voice.cyr"
+include "src/phoneme.cyr"
+include "src/prosody.cyr"
+include "src/trajectory.cyr"
+include "src/sequence.cyr"
+
+alloc_init();
+var SR = f64_from(44100);
+var SR24 = f64_from(24000);
+var male = svara_voice_new_male();
+var female = svara_voice_new_female();
+
+# Words that differ between two n-word records, leaving out each word whose bit is set
+# in `skip`: those hold pointers, and what they point at is compared on its own.
+#must_use
+fn rs_words(a, b, n, skip) {
+    var bad = 0;
+    var i = 0;
+    while (i < n) {
+        if (((skip >> i) & 1) == 0) {
+            if (load64(a + i * 8) != load64(b + i * 8)) { bad = bad + 1; }
+        }
+        i = i + 1;
+    }
+    return bad;
+}
+
+# Differences between two glottal sources: every field but the five that hold
+# pointers, then the three generators behind them.
+#must_use
+fn rs_glottal_diff(a, b) {
+    var skip = (1 << (offsetof(SvGlottalSource, rng) / 8)) | (1 << (offsetof(SvGlottalSource, aspiration_noise) / 8))
+    | (1 << (offsetof(SvGlottalSource, vibrato_lfo) / 8)) | (1 << (offsetof(SvGlottalSource, tone_xs) / 8))
+    | (1 << (offsetof(SvGlottalSource, tone_ys) / 8));
+    var bad = rs_words(a, b, sizeof(SvGlottalSource) / 8, skip);
+    bad = bad + rs_words(SvGlottalSource_rng(a), SvGlottalSource_rng(b), sizeof(SvRng) / 8, 0);
+    var na = SvGlottalSource_aspiration_noise(a);
+    var nb = SvGlottalSource_aspiration_noise(b);
+    skip = (1 << (offsetof(NoiseGenerator, rng) / 8)) | (1 << (offsetof(NoiseGenerator, pink_octaves) / 8));
+    bad = bad + rs_words(na, nb, sizeof(NoiseGenerator) / 8, skip);
+    bad = bad + rs_words(NoiseGenerator_rng(na), NoiseGenerator_rng(nb), 1, 0);
+    var la = SvGlottalSource_vibrato_lfo(a);
+    var lb = SvGlottalSource_vibrato_lfo(b);
+    bad = bad + rs_words(la, lb, sizeof(Lfo) / 8, 1 << (offsetof(Lfo, rng) / 8));
+    return bad + rs_words(Lfo_rng(la), Lfo_rng(lb), 1, 0);
+}
+
+# Differences between two tracts: the scalar fields, the two smoothers, the two naad
+# biquads, the formant record, the DC blocker and the bank with its eight slots. The
+# bank's memo of cosines is left out: it holds what a recomputation would give.
+#must_use
+fn rs_tract_diff(a, b) {
+    var skip = (1 << (offsetof(SvVocalTract, filter) / 8)) | (1 << (offsetof(SvVocalTract, nasal_coupling) / 8))
+    | (1 << (offsetof(SvVocalTract, nasal_antiformant) / 8))
+    | (1 << (offsetof(SvVocalTract, subglottal_filter) / 8)) | (1 << (offsetof(SvVocalTract, gain) / 8))
+    | (1 << (offsetof(SvVocalTract, formants) / 8)) | (1 << (offsetof(SvVocalTract, formant_slots) / 8));
+    var bad = rs_words(a, b, sizeof(SvVocalTract) / 8, skip);
+    var w = sizeof(SvSmoothedParam) / 8;
+    bad = bad + rs_words(SvVocalTract_nasal_coupling(a), SvVocalTract_nasal_coupling(b), w, 0);
+    bad = bad + rs_words(SvVocalTract_gain(a), SvVocalTract_gain(b), w, 0);
+    w = sizeof(BiquadFilter) / 8;
+    bad = bad + rs_words(SvVocalTract_nasal_antiformant(a), SvVocalTract_nasal_antiformant(b), w, 0);
+    bad = bad + rs_words(SvVocalTract_subglottal_filter(a), SvVocalTract_subglottal_filter(b), w, 0);
+    var va = SvVocalTract_formants(a);
+    var vb = SvVocalTract_formants(b);
+    if (vec_len(va) != vec_len(vb)) { return bad + 100; }
+    var i = 0;
+    while (i < vec_len(va)) {
+        bad = bad + rs_words(vec_get(va, i), vec_get(vb, i), sizeof(SvFormant) / 8, 0);
+        i = i + 1;
+    }
+    var fa = SvVocalTract_filter(a);
+    var fb = SvVocalTract_filter(b);
+    bad = bad + rs_words(SvFormantFilter_dc(fa), SvFormantFilter_dc(fb), sizeof(SvDcBlocker) / 8, 0);
+    bad = bad + rs_words(fa, fb, sizeof(SvFormantFilter) / 8,
+      (1 << (offsetof(SvFormantFilter, bank) / 8)) | (1 << (offsetof(SvFormantFilter, dc) / 8)));
+    var ba = SvFormantFilter_bank(fa);
+    var bb = SvFormantFilter_bank(fb);
+    skip = (1 << (offsetof(SvFormantBank, slot) / 8)) | (1 << (offsetof(SvFormantBank, trig) / 8));
+    bad = bad + rs_words(ba, bb, sizeof(SvFormantBank) / 8, skip);
+    return bad + rs_words(SvFormantBank_slot(ba), SvFormantBank_slot(bb),
+      SVARA_MAX_FORMANTS * SV_FSLOT_BYTES / 8, 0);
+}
+
+# Differences between two contexts in what outlives a call: the rate, the noise, the
+# source and the tract.
+#must_use
+fn rs_ctx_diff(a, b) {
+    var bad = 0;
+    if (SvSynthCtx_sample_rate(a) != SvSynthCtx_sample_rate(b)) { bad = 1; }
+    bad = bad + rs_words(SvSynthCtx_noise(a), SvSynthCtx_noise(b), sizeof(SvRng) / 8, 0);
+    bad = bad + rs_glottal_diff(SvSynthCtx_glottal(a), SvSynthCtx_glottal(b));
+    return bad + rs_tract_diff(SvSynthCtx_tract(a), SvSynthCtx_tract(b));
+}
+
+var RS_ERRS = 0;
+
+# Render 20 ms of every phoneme on both contexts, back to back, and count the slots
+# that differ. Leaves the renders that both refuse, with one code, in RS_ERRS.
+#must_use
+fn rs_render_diff(a, b, voice) {
+    var bad = 0;
+    RS_ERRS = 0;
+    var p = 0;
+    while (p < SVARA_PHONEME_COUNT) {
+        var na = svara_synthctx_synthesize(a, p, voice, 0.02, 0);
+        var nb = svara_synthctx_synthesize(b, p, voice, 0.02, 0);
+        if (na != nb) { bad = bad + 1; }
+        elif (na < 0) { RS_ERRS = RS_ERRS + 1; }
+        else {
+            var i = 0;
+            while (i < na) {
+                if (load64(svara_synthctx_buffer(a) + i * 8) != load64(svara_synthctx_buffer(b) + i * 8)) {
+                    bad = bad + 1;
+                }
+                i = i + 1;
+            }
+        }
+        p = p + 1;
+    }
+    return bad;
+}
+
+# Leave a context far from new: every phoneme, a tone, a nasalized vowel, and every
+# setting its tract and its source have.
+fn rs_use(ctx, voice) {
+    var p = 0;
+    while (p < SVARA_PHONEME_COUNT) {
+        var np = svara_synthctx_synthesize(ctx, p, voice, 0.03, 0);
+        p = p + 1;
+    }
+    var nas = svara_nasalization_for_nasal(SVARA_PH_NASAL_M);
+    var nt = svara_synthctx_synthesize_toned(ctx, SVARA_PH_VOWEL_A, voice, 0.2, nas, SVARA_TONE_DIPPING);
+    var t = SvSynthCtx_tract(ctx);
+    svara_tract_set_quality(t, SVARA_QUALITY_MINIMAL);
+    svara_tract_set_gain(t, F64_HALF);
+    svara_tract_set_nasal_coupling(t, F64_HALF);
+    svara_tract_set_nasal_place(t, SVARA_NASAL_VELAR);
+    svara_tract_set_lip_radiation(t, F64_HALF);
+    svara_tract_set_interaction_strength(t, 0);
+    svara_tract_set_subglottal_coupling(t, 0);
+    var g = SvSynthCtx_glottal(ctx);
+    svara_glottal_set_open_quotient(g, F64_HALF);
+    svara_glottal_set_speed_quotient(g, F64_ONE);
+    svara_glottal_set_diplophonia(g, F64_HALF);
+    svara_glottal_set_rd(g, F64_TWO);
+    var i = 0;
+    while (i < 5000) {
+        var s = svara_tract_process_sample(t, svara_glottal_next_sample(g));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# ================================================================
+test_group("a used context, reset, is a new one in every field and every sample");
+# ================================================================
+var used = svara_synthctx_new(male, SR);
+rs_use(used, male);
+assert_eq(rs_ctx_diff(used, svara_synthctx_new(male, SR)) > 40, 1, "control: a used context differs in over 40 words");
+assert_eq(svara_synthctx_reset(used, male, SR), SVARA_ERR_NONE, "the reset succeeds");
+assert_eq(rs_ctx_diff(used, svara_synthctx_new(male, SR)), 0, "no word differs from a new context's");
+var fresh = svara_synthctx_new(male, SR);
+assert_eq(rs_render_diff(used, fresh, male), 0, "all 101 phonemes in a row are the new context's, bit for bit");
+assert_eq(RS_ERRS, 0, "control: both rendered every one");
+assert_eq(rs_render_diff(used, svara_synthctx_new(male, SR), male) > 1000, 1,
+  "control: without a second reset the next round is not a new context's");
+
+# Another voice at the reset: its pitch, breathiness and vibrato are the new ones.
+rs_use(used, male);
+assert_eq(svara_synthctx_reset(used, female, SR), SVARA_ERR_NONE, "a reset to another voice");
+assert_eq(rs_ctx_diff(used, svara_synthctx_new(female, SR)), 0, "is a new context for that voice");
+assert_eq(rs_render_diff(used, svara_synthctx_new(female, SR), female), 0, "and renders as one");
+# A voice without vibrato: set_vibrato leaves the LFO's rate and depth alone at 0 Hz.
+var still = svara_voice_with_vibrato_rate(svara_voice_new_male(), 0);
+rs_use(used, female);
+assert_eq(svara_synthctx_reset(used, still, SR), SVARA_ERR_NONE, "a reset to a voice without vibrato");
+assert_eq(rs_ctx_diff(used, svara_synthctx_new(still, SR)), 0, "keeps nothing of the last voice's LFO");
+
+# Six formants, which no vowel has, and a formant the schwa does not reach.
+var six = vec_new();
+var k = 0;
+while (k < 6) { vec_push(six, svara_formant_new(f64_from(400 + k * 700), f64_from(90), F64_HALF)); k = k + 1; }
+assert_eq(svara_tract_set_formants(SvSynthCtx_tract(used), six), SVARA_ERR_NONE, "control: a tract of six formants");
+assert_eq(svara_synthctx_reset(used, male, SR), SVARA_ERR_NONE, "a context with six formants resets");
+assert_eq(rs_ctx_diff(used, svara_synthctx_new(male, SR)), 0, "to the schwa's five");
+
+# ================================================================
+test_group("at the same rate a reset allocates nothing");
+# ================================================================
+rs_use(used, male);
+var a0 = alloc_used();
+var r = 0;
+k = 0;
+while (k < 100) {
+    r = r + svara_synthctx_reset(used, male, SR);
+    var n = svara_synthctx_synthesize(used, SVARA_PH_VOWEL_A + (k % 8), male, 0.02, 0);
+    k = k + 1;
+}
+assert_eq(alloc_used() - a0, 0, "a hundred resets with a phoneme after each keep no bytes");
+assert_eq(r, 0, "control: every reset succeeded");
+var idle = svara_synthctx_new(male, SR);
+a0 = alloc_used();
+assert_eq(svara_synthctx_reset(idle, male, SR), SVARA_ERR_NONE, "a context that has rendered nothing resets");
+assert_eq(alloc_used() - a0, 0, "for no bytes either");
+a0 = alloc_used();
+var anew = svara_synthctx_new(male, SR);
+assert_eq(alloc_used() - a0 > 2000, 1, "control: a new context keeps over 2 KB before its first phoneme");
+# Up to 7,500 Hz the schwa does not fit, and a new tract stands on one formant. A voice
+# with a long tract has formants low enough to fit, which puts it on five, and then each
+# reset changes the count.
+var deep = svara_voice_with_formant_scale(svara_voice_new_male(), 0.6);
+var lows = vec_new();
+vec_push(lows, 1201); vec_push(lows, 2000); vec_push(lows, 6000); vec_push(lows, 7200);
+vec_push(lows, 7500); vec_push(lows, 7501); vec_push(lows, 8000);
+var low_kept = 0;
+var low_bad = 0;
+var low_one = 0;
+var low_five = 0;
+var low_idle = 0;
+k = 0;
+while (k < vec_len(lows)) {
+    var lr = f64_from(vec_get(lows, k));
+    var lc = svara_synthctx_new(deep, lr);
+    var lt = SvSynthCtx_tract(lc);
+    var lnew = svara_synthctx_new(deep, lr);
+    a0 = alloc_used();
+    r = svara_synthctx_reset(lc, deep, lr);
+    low_idle = low_idle + alloc_used() - a0;
+    var lone = 0;
+    if (vec_len(SvVocalTract_formants(lt)) == 1) { lone = 1; }
+    var lfive = 0;
+    # The first round builds the filters and the buffer that a context makes on first use.
+    var lround = 0;
+    while (lround < 4) {
+        if (lround == 1) { a0 = alloc_used(); }
+        var lp = 0;
+        while (lp < SVARA_PHONEME_COUNT) {
+            var ln = svara_synthctx_synthesize(lc, lp, deep, 0.02, 0);
+            lp = lp + 1;
+        }
+        if (vec_len(SvVocalTract_formants(lt)) == 5) { lfive = 1; }
+        if (svara_synthctx_reset(lc, deep, lr) != SVARA_ERR_NONE) { low_bad = low_bad + 1; }
+        lround = lround + 1;
+    }
+    low_kept = low_kept + alloc_used() - a0;
+    low_one = low_one + lone;
+    low_five = low_five + (lone & lfive);
+    low_bad = low_bad + rs_ctx_diff(lc, lnew);
+    low_bad = low_bad + rs_render_diff(lc, lnew, deep);
+    k = k + 1;
+}
+assert_eq(low_one, 5, "control: from 1,201 to 7,500 Hz a new tract stands on one formant, above that on five");
+assert_eq(low_five, 3, "control: at 6,000, 7,200 and 7,500 Hz the phonemes then put it on five");
+assert_eq(low_idle, 0, "at seven rates from 1,201 to 8,000 Hz an unused context resets for no bytes");
+assert_eq(low_kept, 0, "and so does one that has been through every phoneme, three times over");
+assert_eq(low_bad, 0, "each time a new context, field for field, and in every sample after");
+# A tract of six formants goes back to five.
+a0 = alloc_used();
+r = svara_tract_set_formants(SvSynthCtx_tract(idle), six);
+var six_kept = alloc_used() - a0;
+a0 = alloc_used();
+r = r + svara_synthctx_reset(idle, male, SR);
+assert_eq(alloc_used() - a0, 0, "a reset from six formants keeps no bytes");
+assert_eq(r, 0, "control: both succeeded");
+assert_eq(six_kept > 0, 1, "control: the six took some, once");
+
+# ================================================================
+test_group("a reset to another rate");
+# ================================================================
+rs_use(used, male);
+assert_eq(svara_synthctx_reset(used, male, SR24), SVARA_ERR_NONE, "44.1 kHz to 24 kHz");
+assert_eq(svara_synthctx_sample_rate(used), SR24, "the context has the new rate");
+assert_eq(rs_ctx_diff(used, svara_synthctx_new(male, SR24)), 0, "is a new context at 24 kHz");
+assert_eq(rs_render_diff(used, svara_synthctx_new(male, SR24), male), 0,
+  "and renders as one, the bursts and the frication too");
+assert_eq(RS_ERRS, 0, "control: both rendered every phoneme");
+# A tract that a document restored at a rate that is not the context's.
+var odd = svara_synthctx_new(male, SR);
+SvSynthCtx_set_tract(odd, svara_tract_new(SR24));
+assert_eq(svara_synthctx_reset(odd, male, SR), SVARA_ERR_NONE, "a context whose tract runs at 24 kHz");
+assert_eq(rs_ctx_diff(odd, svara_synthctx_new(male, SR)), 0, "gets one at its own rate");
+SvSynthCtx_set_glottal(odd, svara_voice_create_glottal_source(male, SR24));
+assert_eq(svara_synthctx_reset(odd, male, SR), SVARA_ERR_NONE, "and one whose source does");
+assert_eq(rs_ctx_diff(odd, svara_synthctx_new(male, SR)), 0, "gets a source at its own rate");
+# And one whose own rate alone is off: it computes sample counts and filters from it.
+odd = svara_synthctx_new(male, SR24);
+SvSynthCtx_set_sample_rate(odd, SR);
+assert_eq(svara_synthctx_reset(odd, male, SR24), SVARA_ERR_NONE, "a 44.1 kHz context over a 24 kHz source and tract");
+assert_eq(rs_ctx_diff(odd, svara_synthctx_new(male, SR24)), 0, "is at 24 kHz throughout");
+# At 6 kHz the schwa does not fit, and a new tract stands on one 500 Hz formant.
+var SR6 = f64_from(6000);
+var low = svara_synthctx_new(male, SR6);
+assert_eq(svara_is_err(low), 0, "control: a context at 6 kHz builds");
+assert_eq(vec_len(SvVocalTract_formants(SvSynthCtx_tract(low))), 1, "control: on one formant");
+k = 0;
+while (k < 100) { var s = svara_tract_process_sample(SvSynthCtx_tract(low), F64_HALF); k = k + 1; }
+assert_eq(rs_ctx_diff(low, svara_synthctx_new(male, SR6)) > 0, 1, "control: used, it differs from a new one");
+assert_eq(svara_synthctx_reset(low, male, SR6), SVARA_ERR_NONE, "a reset at 6 kHz");
+assert_eq(rs_ctx_diff(low, svara_synthctx_new(male, SR6)), 0, "is the new one, on the same formant");
+
+# ================================================================
+test_group("what a new context refuses, a reset refuses, and changes nothing");
+# ================================================================
+# Two contexts with one history. One is asked for resets it must refuse; both then
+# render alike.
+var kept = svara_synthctx_new(male, SR);
+var twin = svara_synthctx_new(male, SR);
+rs_use(kept, male);
+rs_use(twin, male);
+var bass = svara_voice_with_f0(svara_voice_new_male(), f64_from(5));
+var nan = f64_div(0, 0);
+assert_eq(svara_synthctx_new(bass, SR), SVARA_ERR_ARTICULATION, "control: a new context refuses 5 Hz");
+assert_eq(svara_synthctx_reset(kept, bass, SR), SVARA_ERR_ARTICULATION, "a 5 Hz voice at the same rate");
+assert_eq(svara_synthctx_reset(kept, svara_voice_with_f0(svara_voice_new_male(), nan), SR), SVARA_ERR_ARTICULATION,
+  "a NaN pitch");
+assert_eq(svara_synthctx_reset(kept, bass, SR24), SVARA_ERR_ARTICULATION, "a 5 Hz voice at another rate");
+var rates = vec_new();
+vec_push(rates, 0); vec_push(rates, nan); vec_push(rates, SV_POS_INF); vec_push(rates, f64_neg(SR));
+vec_push(rates, f64_from(1100)); vec_push(rates, f64_from(700));
+var same = 0;
+k = 0;
+while (k < vec_len(rates)) {
+    var want = svara_synthctx_new(male, vec_get(rates, k));
+    if ((want < 0) & (svara_synthctx_reset(kept, male, vec_get(rates, k)) == want)) { same = same + 1; }
+    k = k + 1;
+}
+assert_eq(same, 6, "0, NaN, infinite, negative, 1100 and 700 Hz rates, each with the code a new context gives");
+assert_eq(rs_ctx_diff(kept, twin), 0, "no word of the context changed");
+assert_eq(rs_render_diff(kept, twin, male), 0, "and it renders on as its twin does");
+
+# ================================================================
+test_group("the source, the tract and the noise on their own");
+# ================================================================
+var g1 = svara_glottal_new(f64_from(150), SR);
+svara_glottal_set_whisper(g1);
+svara_glottal_set_spectral_tilt(g1, f64_from(12));
+var ti = svara_glottal_set_tone(g1, SVARA_TONE_RISING, f64_from(150), 1000);
+k = 0;
+while (k < 3000) { var gs = svara_glottal_next_sample(g1); k = k + 1; }
+var f_was = SvGlottalSource_f0(g1);
+assert_eq(svara_glottal_restart(g1, f64_from(2001)), SVARA_ERR_INVALID_PITCH, "a source refuses 2001 Hz");
+assert_eq(SvGlottalSource_f0(g1), f_was, "and keeps its pitch");
+assert_eq(SvGlottalSource_model(g1), SVARA_GLOTTAL_WHISPER, "and its model");
+assert_eq(svara_glottal_restart(g1, f64_from(200)), SVARA_ERR_NONE, "it restarts at 200 Hz");
+assert_eq(rs_glottal_diff(g1, svara_glottal_new(f64_from(200), SR)), 0, "as svara_glottal_new gives it");
+var g2 = svara_glottal_new(f64_from(200), SR);
+var gbad = 0;
+k = 0;
+while (k < 3000) {
+    if (svara_glottal_next_sample(g1) != svara_glottal_next_sample(g2)) { gbad = gbad + 1; }
+    k = k + 1;
+}
+assert_eq(gbad, 0, "and 3,000 samples agree");
+var rn = svara_rng_new(7);
+k = 0;
+while (k < 10) { var rd = svara_rng_next_u32(rn); k = k + 1; }
+svara_rng_reseed(rn, 42);
+var rw = svara_rng_new(42);
+assert_eq(SvRng_state(rn), SvRng_state(rw), "a reseeded rng has the seed's state");
+assert_eq(SvRng_inc(rn), SvRng_inc(rw), "and its increment");
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

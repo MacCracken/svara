@@ -29,4 +29,4 @@ assert_eq(svara_quality_use_interaction(SVARA_QUALITY_MINIMAL), 0, "Minimal no i
 assert_eq(svara_quality_use_lip_radiation(SVARA_QUALITY_MINIMAL), 0, "Minimal no lip");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);
