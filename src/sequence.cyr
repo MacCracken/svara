@@ -25,7 +25,8 @@ var SV_SEQ_CLUSTER  = 0.7;    # consonant-cluster duration compression
 #derive(Serialize)
 struct SvPhonemeEvent { phoneme: i64; duration: f64; stress: i64; tone: i64; }
 
-# phoneme_event_new -- a phoneme, its duration in seconds and its stress. No tone.
+# phoneme_event_new -- a phoneme, its duration in seconds and its stress. No tone. 0 when
+# its memory is refused, as every function here that makes an event answers.
 #must_use
 fn svara_phoneme_event_new(phoneme, duration, stress) {
     return svara_phoneme_event_new_a(default_alloc(), phoneme, duration, stress);
@@ -49,6 +50,7 @@ fn svara_phoneme_event_new_a(a, phoneme, duration, stress) {
 #must_use
 fn svara_phoneme_event_with_tone(phoneme, duration, stress, tone) {
     var e = svara_phoneme_event_new(phoneme, duration, stress);
+    if (e == 0) { return 0; }
     SvPhonemeEvent_set_tone(e, tone);
     return e;
 }
@@ -68,10 +70,12 @@ fn svara_phoneme_event_is_valid(e) {
 
 # phoneme_event_copy -- a fresh event with `e`'s fields. Rust's PhonemeEvent is a
 # value, so a sequence or renderer keeps its own and a caller's later write to `e`
-# changes nothing there.
+# changes nothing there. 0 when it is refused, or `e` was.
 #must_use
 fn svara_phoneme_event_copy(e) {
+    if (e == 0) { return 0; }
     var c = alloc(sizeof(SvPhonemeEvent));
+    if (c == 0) { return 0; }
     SvPhonemeEvent_set_phoneme(c, SvPhonemeEvent_phoneme(e));
     SvPhonemeEvent_set_duration(c, SvPhonemeEvent_duration(e));
     SvPhonemeEvent_set_stress(c, SvPhonemeEvent_stress(e));
@@ -79,13 +83,20 @@ fn svara_phoneme_event_copy(e) {
     return c;
 }
 
-# phoneme_events_copy -- a fresh vec of copies of every event in `events`.
+# phoneme_events_copy -- a fresh vec of copies of every event in `events`, or
+# SVARA_ERR_COMPUTATION when any of it is refused.
 #must_use
 fn svara_phoneme_events_copy(events) {
-    var c = vec_new();
     var n = vec_len(events);
+    var c = vec_with_capacity(n);
+    if (c == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
-    while (i < n) { vec_push(c, svara_phoneme_event_copy(vec_get(events, i))); i = i + 1; }
+    while (i < n) {
+        var e = svara_phoneme_event_copy(vec_get(events, i));
+        if (e == 0) { return SVARA_ERR_COMPUTATION; }
+        vec_push(c, e);
+        i = i + 1;
+    }
     return c;
 }
 
@@ -98,10 +109,13 @@ struct SvPhonemeSequence {
 }
 
 # sequence_new -- empty: 0.05 s transition window, 0.6 lookahead onset, speaking rate 1.0.
+# SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_sequence_new() {
     var s = alloc(sizeof(SvPhonemeSequence));
-    SvPhonemeSequence_set_events(s, vec_new());
+    var events = vec_new();
+    if ((s == 0) | (events == 0)) { return SVARA_ERR_COMPUTATION; }
+    SvPhonemeSequence_set_events(s, events);
     SvPhonemeSequence_set_transition_window(s, 0.05);
     SvPhonemeSequence_set_lookahead_onset(s, 0.6);
     SvPhonemeSequence_set_speaking_rate(s, F64_ONE);
@@ -126,8 +140,15 @@ fn svara_sequence_speaking_rate(s) { return SvPhonemeSequence_speaking_rate(s); 
 # coarticulation transition window in seconds.
 #must_use
 fn svara_sequence_transition_window(s) { return SvPhonemeSequence_transition_window(s); }
-# push -- append a copy of a phoneme event to the sequence.
-fn svara_sequence_push(s, event) { vec_push(SvPhonemeSequence_events(s), svara_phoneme_event_copy(event)); }
+# push -- append a copy of a phoneme event to the sequence. SVARA_ERR_NONE, or
+# SVARA_ERR_COMPUTATION with the sequence as it was, when the copy or its place is
+# refused, or `event` was (0): so an event can be made in the call. Through 3.15.0 it
+# answered nothing.
+fn svara_sequence_push(s, event) {
+    var e = svara_phoneme_event_copy(event);
+    if (e == 0) { return SVARA_ERR_COMPUTATION; }
+    return svara_vec_append(SvPhonemeSequence_events(s), e);
+}
 # number of events.
 #must_use
 fn svara_sequence_len(s) { return vec_len(SvPhonemeSequence_events(s)); }
@@ -154,9 +175,13 @@ fn svara_sequence_total_duration(s) {
 }
 
 # clone a VoiceProfile (for per-event f0 modification without mutating caller's).
+# SVARA_ERR_COMPUTATION when it is refused, or `v` was.
 #must_use
 fn svara_seq_voice_clone(v) {
-    return svara_voice_copy_into(v, alloc(sizeof(SvVoiceProfile)));
+    if (svara_is_refused(v) == 1) { return SVARA_ERR_COMPUTATION; }
+    var dst = alloc(sizeof(SvVoiceProfile));
+    if (dst == 0) { return SVARA_ERR_COMPUTATION; }
+    return svara_voice_copy_into(v, dst);
 }
 
 # stress_f0 -- the base f0 an event renders at: x1.10 under primary stress, x1.05
@@ -193,11 +218,13 @@ fn svara_seq_in_cluster(events, i) {
 }
 
 # detect_consonant_clusters -- vec<0/1>: 1 where the phoneme is in a run of 2+
-# adjacent consonants (non vowel/diphthong/silence).
+# adjacent consonants (non vowel/diphthong/silence). SVARA_ERR_COMPUTATION when its
+# memory is refused, as the two functions after it.
 #must_use
 fn svara_seq_detect_clusters(events) {
     var n = vec_len(events);
-    var flags = vec_new();
+    var flags = vec_with_capacity(n);
+    if (flags == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < n) { vec_push(flags, 0); i = i + 1; }
     var run_start = (0 - 1);
@@ -224,7 +251,9 @@ fn svara_seq_detect_clusters(events) {
 fn svara_seq_durations(seq, in_cluster) {
     var events = SvPhonemeSequence_events(seq);
     var n = vec_len(events);
-    var durs = vec_new();
+    if (svara_is_refused(in_cluster) == 1) { return SVARA_ERR_COMPUTATION; }
+    var durs = vec_with_capacity(n);
+    if (durs == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < n) {
         vec_push(durs, svara_seq_event_duration(vec_get(events, i), vec_get(in_cluster, i)));
@@ -284,7 +313,8 @@ fn svara_seq_crossfade_len(events, i, len_a, len_b, min_cf) {
 #must_use
 fn svara_seq_phoneme_list(seq) {
     var events = SvPhonemeSequence_events(seq);
-    var pl = vec_new();
+    var pl = vec_with_capacity(vec_len(events));
+    if (pl == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < vec_len(events)) { vec_push(pl, SvPhonemeEvent_phoneme(vec_get(events, i))); i = i + 1; }
     return pl;
@@ -396,10 +426,9 @@ fn svara_sequence_render(seq, voice, sample_rate) {
         svara_span_leave(_sp);
         svara_log_debug("sequence_render: empty sequence");
         #endif
-        return vec_new();
+        return svara_vec_empty();
     }
-    var in_cluster = svara_seq_detect_clusters(events);
-    var durs = svara_seq_durations(seq, in_cluster);
+    var durs = svara_seq_durations(seq, svara_seq_detect_clusters(events));
     var nasals = svara_detect_nasalization(svara_seq_phoneme_list(seq));
 
     # Each phoneme's samples stay in their raw buffer (3.8.3), at segs + 16 * i as
@@ -408,7 +437,14 @@ fn svara_sequence_render(seq, voice, sample_rate) {
     # which becomes the returned vec.
     var segs = alloc(n * 16);
     var ev = alloc(sizeof(SvVoiceProfile));
-    if ((segs == 0) | (ev == 0)) { svara_alloc_refused(); }
+    if ((svara_is_err(durs) == 1) | (svara_is_err(nasals) == 1) | (segs == 0) | (ev == 0)
+      | (svara_is_refused(voice) == 1)) {
+        #ifdef LOGGING
+        svara_span_leave(_sp);
+        var _e0 = svara_log_err(SVARA_ERR_COMPUTATION);
+        #endif
+        return SVARA_ERR_COMPUTATION;
+    }
     var cnt[8];
     var i = 0;
     while (i < n) {
@@ -458,7 +494,7 @@ fn svara_seq_join(events, segs, n, min_cf) {
         if (i < n - 1) { cf_prev = svara_seq_crossfade_len(events, i, cnt, load64(segs + i * 16 + 24), min_cf); }
         i = i + 1;
     }
-    if (total == 0) { return vec_new(); }
+    if (total == 0) { return svara_vec_empty(); }
     var out = svara_alloc_vec_room(total);
     if (out == 0) { return SVARA_ERR_COMPUTATION; }
     # Pass 2, the crossfade.
@@ -499,17 +535,17 @@ fn svara_seq_join(events, segs, n, min_cf) {
 # this function at the same sample rate, and was not reset to another rate since (the
 # reset drops the filters). One as long is not enough: other phonemes can
 # need a filter or a buffer that the context has not built yet, and it takes that from
-# `alloc`. The plan is computed per event, never into a vec. Built for hoosh, which
+# `alloc`, since 3.15.1 all of it before the first sample (svara_stream_begin). The plan
+# is computed per event, never into a vec. Built for hoosh, which
 # streamed a copy of this logic (filed 2026-11-11, docs/development/issues/).
 #
 # Returns the number of samples passed to the sink, or a negative SVARA_ERR_*:
 # - before any sample is passed on, what a later event would refuse:
 #   SVARA_ERR_INVALID_PHONEME, SVARA_ERR_INVALID_DURATION, SVARA_ERR_INVALID_PITCH
 #   for a stressed f0 outside [20, 2000] Hz, and SVARA_ERR_COMPUTATION for a null
-#   sink or a phoneme longer than SV_MAX_SAMPLES / 2 samples;
+#   sink, a phoneme longer than SV_MAX_SAMPLES / 2 samples, or a refused allocation;
 # - mid-stream, what svara_synthctx_synthesize returns for a phoneme it cannot
-#   render, or SVARA_ERR_COMPUTATION for a refused allocation. The samples already
-#   passed on stand.
+#   render. The samples already passed on stand.
 # ================================================================
 #must_use
 fn svara_sequence_render_into(seq, voice, ctx, sink, user) {
@@ -550,15 +586,10 @@ fn svara_sequence_render_into(seq, voice, ctx, sink, user) {
 #must_use
 fn svara_sequence_stream(seq, voice, ctx, speed, sink, user) {
     if (sink == 0) { return SVARA_ERR_COMPUTATION; }
-    # The speed is checked on its own: divided by a negative one, a negative duration is
-    # positive, and svara_seq_stream_at sees only the quotient.
-    var ok = (f64_gt(speed, 0) == 1) & (svara_is_finite(speed) == 1);
-    if ((ok == 1) & (svara_sequence_len(seq) == 0)) { return 0; }
     #ifdef LOGGING
     var _sp = svara_span_enter("sequence_stream");
     #endif
-    var r = SVARA_ERR_INVALID_DURATION;
-    if (ok == 1) { r = svara_seq_stream_at(seq, voice, ctx, speed, sink, user, 1); }
+    var r = svara_seq_stream_at(seq, voice, ctx, speed, sink, user, 1);
     #ifdef LOGGING
     svara_span_leave(_sp);
     if (r == SVARA_ERR_STOPPED) { svara_log_debug("sequence_stream: stopped by the sink"); }
@@ -581,20 +612,73 @@ fn svara_seq_duration_at(events, i, speed) {
     return f64_div(svara_seq_event_duration(vec_get(events, i), svara_seq_in_cluster(events, i)), speed);
 }
 
-# seq_stream_at -- the one body behind svara_sequence_render_into and
-# svara_sequence_stream, for a non-empty sequence, a sink and a speed above 0. With
-# `may_stop` 1 a negative answer from the sink ends it.
+# ================================================================
+# Stream -- a sequence spoken one sound at a time (3.15.1, filed by kiran).
+#
+# svara_sequence_stream calls its sink for each sound, but comes back only when the whole
+# sentence is made: some 8 ms for each second of speech, of the 16 that a game has for a
+# frame. A stream makes one sound for each svara_stream_next and comes back, and holds in
+# between where it is. svara_sequence_stream and svara_sequence_render_into are loops
+# around it, so their samples are its samples.
+#
+#   var st = svara_stream_new(seq, voice, ctx, speed);     # refuses here, or not at all
+#   while (svara_stream_next(st, &sink, user) == 1) { }    # one sound for each call
+#
+# The sequence, the voice and the context stay the caller's, and must be there, and as
+# they are, until the stream is over. A context serves one stream at a time: the pending
+# output lies in it, and its source goes on from sound to sound.
+# ================================================================
+# many, next: the events, and the one that comes next. min_cf: the floor under every
+# crossfade. hold: the longest fade-in, the furthest that a sound reaches back.
+# pending: the samples made that still wait, output[passed .. passed + pending).
+# cf_prev: the crossfade that the last sound ended with. ended: 0, or the code that ended
+# it early. may_stop: 1 when a negative answer from the sink ends it.
+#derive(accessors)
+struct SvStream {
+    seq; voice; ctx; speed;
+    many; next; min_cf; hold; pending; passed; cf_prev; total; longest;
+    ended; may_stop;
+}
+
+# stream_new -- a stream over `seq` with `voice` on `ctx`, at `speed`, as
+# svara_sequence_stream takes them. Returns it, or a negative SVARA_ERR_*: what
+# svara_stream_begin returns, or SVARA_ERR_COMPUTATION when its own memory is refused.
 #must_use
-fn svara_seq_stream_at(seq, voice, ctx, speed, sink, user, may_stop) {
+fn svara_stream_new(seq, voice, ctx, speed) {
+    var self = alloc(sizeof(SvStream));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
+    var e = svara_stream_begin(self, seq, voice, ctx, speed);
+    if (svara_is_err(e) == 1) { return e; }
+    return self;
+}
+
+# stream_begin -- svara_stream_new in `self`, sizeof(SvStream) bytes of the caller's,
+# which may have held another stream. Makes no sound yet.
+#
+# All that can be refused is refused here, before any sample: SVARA_ERR_INVALID_DURATION
+# for a speed that is not a finite number above 0, whatever the sequence holds, and for an
+# event that it leaves without a positive, finite duration; SVARA_ERR_INVALID_PHONEME;
+# SVARA_ERR_INVALID_PITCH for a stressed f0 outside [20, 2000] Hz; and
+# SVARA_ERR_COMPUTATION for an event longer than SV_MAX_SAMPLES / 2 samples, and for
+# refused memory. The context takes here whatever these events will need, so
+# svara_stream_next allocates nothing. SVARA_ERR_NONE otherwise, also for a sequence of
+# no events, for which the context takes nothing.
+#must_use
+fn svara_stream_begin(self, seq, voice, ctx, speed) {
+    if ((svara_is_refused(seq) == 1) | (svara_is_refused(voice) == 1) | (svara_is_refused(ctx) == 1)) {
+        return SVARA_ERR_COMPUTATION;
+    }
+    # The speed is checked on its own: divided by a negative one, a negative duration is
+    # positive.
+    if ((f64_gt(speed, 0) == 0) | (svara_is_finite(speed) == 0)) { return SVARA_ERR_INVALID_DURATION; }
     var events = SvPhonemeSequence_events(seq);
     var n = vec_len(events);
     var sr = SvSynthCtx_sample_rate(ctx);
     var min_cf = svara_seq_min_crossfade_at(seq, sr, speed);
     var f0 = SvVoiceProfile_base_f0(voice);
-
-    # Pass 1: refuse now what a later event would refuse mid-stream, and find the
-    # longest fade-in, the furthest any segment reaches back into the output.
     var hold = 0;
+    var longest = 0;
+    var total = 0;
     var prev_len = 0;
     var i = 0;
     while (i < n) {
@@ -608,72 +692,159 @@ fn svara_seq_stream_at(seq, voice, ctx, speed, sink, user, may_stop) {
         }
         var len = svara_count_from_f64(f64_mul(d, sr));
         if (len > SV_MAX_SAMPLES / 2) { return SVARA_ERR_COMPUTATION; }
+        var fl = 0;
         if (i > 0) {
-            var fl = svara_seq_crossfade_len(events, i - 1, prev_len, len, min_cf);
+            fl = svara_seq_crossfade_len(events, i - 1, prev_len, len, min_cf);
             if (fl > len) { fl = len; }
-            if (fl > hold) { hold = fl; }
         }
+        if (fl > hold) { hold = fl; }
+        if (len > longest) { longest = len; }
+        total = total + (len - fl);
         prev_len = len;
         i = i + 1;
     }
+    SvStream_set_seq(self, seq);
+    SvStream_set_voice(self, voice);
+    SvStream_set_ctx(self, ctx);
+    SvStream_set_speed(self, speed);
+    SvStream_set_many(self, n);
+    SvStream_set_next(self, 0);
+    SvStream_set_min_cf(self, min_cf);
+    SvStream_set_hold(self, hold);
+    SvStream_set_pending(self, 0);
+    SvStream_set_passed(self, 0);
+    SvStream_set_cf_prev(self, 0);
+    SvStream_set_total(self, total);
+    SvStream_set_longest(self, longest);
+    SvStream_set_ended(self, SVARA_ERR_NONE);
+    SvStream_set_may_stop(self, 1);
+    if (n == 0) { return SVARA_ERR_NONE; }
+    return svara_stream_room(self);
+}
 
-    var sv = SvSynthCtx_seq_voice(ctx);
-    if (sv == 0) {
-        sv = alloc(sizeof(SvVoiceProfile));
+# stream_room -- let the context take all that the stream's events will need: a copy of
+# the voice, a nasalization, room for the longest sound and for it beside what waits, and
+# what each phoneme and tone wants of its own. SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION.
+#must_use
+fn svara_stream_room(self) {
+    var ctx = SvStream_ctx(self);
+    var voice = SvStream_voice(self);
+    if (SvSynthCtx_seq_voice(ctx) == 0) {
+        var sv = alloc(sizeof(SvVoiceProfile));
         if (sv == 0) { return SVARA_ERR_COMPUTATION; }
         SvSynthCtx_set_seq_voice(ctx, sv);
     }
-    var snas = SvSynthCtx_seq_nasal(ctx);
-    if (snas == 0) {
-        snas = alloc(sizeof(SvNasalization));
+    if (SvSynthCtx_seq_nasal(ctx) == 0) {
+        var snas = alloc(sizeof(SvNasalization));
         if (snas == 0) { return SVARA_ERR_COMPUTATION; }
         SvSynthCtx_set_seq_nasal(ctx, snas);
     }
-
-    # Pass 2: render each event and crossfade it into the pending output, which
-    # holds output[emitted .. emitted + p).
-    var p = 0;
-    var emitted = 0;
-    var cf_prev = 0;
-    i = 0;
-    while (i < n) {
-        var e2 = vec_get(events, i);
-        var ph = SvPhonemeEvent_phoneme(e2);
-        var ev = svara_voice_copy_into(voice, sv);
-        SvVoiceProfile_set_base_f0(ev, svara_seq_stress_f0(f0, SvPhonemeEvent_stress(e2)));
-        var nas = 0;
-        var c = svara_phoneme_class(ph);
-        if (((c == SVARA_CLASS_VOWEL) | (c == SVARA_CLASS_DIPHTHONG)) & ((i + 1) < n)) {
-            nas = svara_nasalization_for_nasal_into(SvPhonemeEvent_phoneme(vec_get(events, i + 1)), snas);
-        }
-        var cnt = svara_synthctx_synthesize_toned(ctx, ph, ev,
-          svara_seq_duration_at(events, i, speed), nas, SvPhonemeEvent_tone(e2));
-        if (svara_is_err(cnt) == 1) { return cnt; }
-        var cf_next = 0;
-        if (i < n - 1) {
-            var dn = svara_seq_duration_at(events, i + 1, speed);
-            cf_next = svara_seq_crossfade_len(events, i, cnt, svara_count_from_f64(f64_mul(dn, sr)), min_cf);
-        }
-        # An event shorter than one sample adds none. On a new context no buffer is there
-        # yet, and none is needed; through 3.14.0 that read as a refused allocation.
-        var xf = svara_seq_xf_room(ctx, p, p + cnt);
-        if ((xf == 0) & (p + cnt > 0)) { return SVARA_ERR_COMPUTATION; }
-        p = svara_seq_xf_segment(xf, p, emitted, svara_synthctx_buffer(ctx), cnt, i, n, cf_prev, cf_next);
-        var final_end = emitted + p - hold;
-        if (i == n - 1) { final_end = emitted + p; }
-        if (final_end > emitted) {
-            var k = final_end - emitted;
-            var ans = callptr(sink, user, xf, k);
-            if ((may_stop == 1) & (ans < 0)) { return SVARA_ERR_STOPPED; }
-            var m = k;
-            while (m < p) { store64(xf + (m - k) * 8, load64(xf + m * 8)); m = m + 1; }
-            p = p - k;
-            emitted = final_end;
-        }
-        cf_prev = cf_next;
+    var longest = SvStream_longest(self);
+    # Events that are all shorter than a sample need no buffer.
+    if (longest > 0) {
+        if (svara_seq_xf_room(ctx, 0, SvStream_hold(self) + longest) == 0) { return SVARA_ERR_COMPUTATION; }
+    }
+    var events = SvPhonemeSequence_events(SvStream_seq(self));
+    var i = 0;
+    while (i < SvStream_many(self)) {
+        var ev = vec_get(events, i);
+        var e = svara_synthctx_prepare(ctx, SvPhonemeEvent_phoneme(ev), voice, longest, SvPhonemeEvent_tone(ev));
+        if (svara_is_err(e) == 1) { return e; }
         i = i + 1;
     }
-    return emitted;
+    return SVARA_ERR_NONE;
+}
+
+# stream_next -- make the stream's next sound, and pass on what is finished then, in at
+# most one call of `sink`, as svara_sequence_render_into's sink is called: `callptr(sink,
+# user, samples, count)`. The last sounds of a stream may still change under the next
+# one's fade-in, so a sound's end comes with the sound after it.
+#
+# Returns 1 when it has made one, and 0, without a call, when there is none left. A
+# negative SVARA_ERR_* ends the stream, and every later call returns it again:
+# SVARA_ERR_STOPPED when the sink answered a negative number, also to the last sound, or
+# what svara_synthctx_synthesize returns for a phoneme that it cannot render. A null sink is
+# SVARA_ERR_COMPUTATION and changes nothing. Allocates nothing.
+#must_use
+fn svara_stream_next(self, sink, user) {
+    if (sink == 0) { return SVARA_ERR_COMPUTATION; }
+    if (SvStream_ended(self) < 0) { return SvStream_ended(self); }
+    var i = SvStream_next(self);
+    var n = SvStream_many(self);
+    if (i >= n) { return 0; }
+    var ctx = SvStream_ctx(self);
+    var voice = SvStream_voice(self);
+    var speed = SvStream_speed(self);
+    var events = SvPhonemeSequence_events(SvStream_seq(self));
+    var e = vec_get(events, i);
+    var ph = SvPhonemeEvent_phoneme(e);
+    var ev = svara_voice_copy_into(voice, SvSynthCtx_seq_voice(ctx));
+    SvVoiceProfile_set_base_f0(ev, svara_seq_stress_f0(SvVoiceProfile_base_f0(voice), SvPhonemeEvent_stress(e)));
+    var nas = 0;
+    var c = svara_phoneme_class(ph);
+    if (((c == SVARA_CLASS_VOWEL) | (c == SVARA_CLASS_DIPHTHONG)) & ((i + 1) < n)) {
+        nas = svara_nasalization_for_nasal_into(SvPhonemeEvent_phoneme(vec_get(events, i + 1)),
+          SvSynthCtx_seq_nasal(ctx));
+    }
+    var cnt = svara_synthctx_synthesize_toned(ctx, ph, ev, svara_seq_duration_at(events, i, speed), nas,
+      SvPhonemeEvent_tone(e));
+    if (svara_is_err(cnt) == 1) { SvStream_set_ended(self, cnt); return cnt; }
+    var cf_next = 0;
+    if (i < n - 1) {
+        var dn = svara_seq_duration_at(events, i + 1, speed);
+        cf_next = svara_seq_crossfade_len(events, i, cnt,
+          svara_count_from_f64(f64_mul(dn, SvSynthCtx_sample_rate(ctx))), SvStream_min_cf(self));
+    }
+    # The pending output holds output[passed .. passed + p). svara_stream_room took room
+    # for the longest sound beside the longest fade-in, and no more than that waits.
+    var xf = SvSynthCtx_xf_buf(ctx);
+    var p = svara_seq_xf_segment(xf, SvStream_pending(self), SvStream_passed(self), svara_synthctx_buffer(ctx), cnt,
+      i, n, SvStream_cf_prev(self), cf_next);
+    # A fade-in reaches back at most `hold` samples, so what is older is finished.
+    var k = p - SvStream_hold(self);
+    if (i == n - 1) { k = p; }
+    if (k < 0) { k = 0; }
+    SvStream_set_next(self, i + 1);
+    SvStream_set_cf_prev(self, cf_next);
+    var ans = 0;
+    if (k > 0) {
+        ans = callptr(sink, user, xf, k);
+        var m = k;
+        while (m < p) { store64(xf + (m - k) * 8, load64(xf + m * 8)); m = m + 1; }
+    }
+    SvStream_set_pending(self, p - k);
+    SvStream_set_passed(self, SvStream_passed(self) + k);
+    if ((ans < 0) & (SvStream_may_stop(self) == 1)) {
+        SvStream_set_ended(self, SVARA_ERR_STOPPED);
+        return SVARA_ERR_STOPPED;
+    }
+    return 1;
+}
+
+# stream_total -- the samples that the whole stream passes on, known from the start: as
+# many as svara_sequence_render gives at speed 1.
+#must_use
+fn svara_stream_total(self) { return SvStream_total(self); }
+# stream_passed -- the samples passed on so far.
+#must_use
+fn svara_stream_passed(self) { return SvStream_passed(self); }
+# stream_block -- no call of the sink has more samples than this.
+#must_use
+fn svara_stream_block(self) { return SvStream_hold(self) + SvStream_longest(self); }
+
+# seq_stream_at -- the one body behind svara_sequence_render_into and
+# svara_sequence_stream: a stream on this function's stack, to its end. With `may_stop` 1
+# a negative answer from the sink ends it. Returns the samples passed on, or the error.
+#must_use
+fn svara_seq_stream_at(seq, voice, ctx, speed, sink, user, may_stop) {
+    var st: i64[sizeof(SvStream) / 8];
+    var e = svara_stream_begin(&st, seq, voice, ctx, speed);
+    if (svara_is_err(e) == 1) { return e; }
+    SvStream_set_may_stop(&st, may_stop);
+    var r = 1;
+    while (r == 1) { r = svara_stream_next(&st, sink, user); }
+    if (svara_is_err(r) == 1) { return r; }
+    return svara_stream_passed(&st);
 }
 
 # seq_xf_room -- the context's pending buffer with room for `need` samples, its
@@ -696,7 +867,7 @@ fn svara_seq_xf_room(ctx, p, need) {
 # output at xf, which holds the p samples after the `emitted` already passed on.
 # It is svara_seq_crossfade's step for one segment, line for line and in the same
 # arithmetic, so the two produce the same bits. Returns the new pending count.
-# svara_sequence_render_into keeps enough pending that a fade-in never reaches an
+# A stream (svara_stream_next) keeps enough pending that a fade-in never reaches an
 # emitted sample.
 #must_use
 fn svara_seq_xf_segment(xf, p, emitted, seg, cnt, i, n, cf_prev, cf_next) {
@@ -764,24 +935,28 @@ fn svara_seq_xf_segment(xf, p, emitted, seg, cnt, i, n, cf_prev, cf_next) {
 fn svara_sequence_render_planned(seq, voice, sample_rate) {
     var events = SvPhonemeSequence_events(seq);
     var n = vec_len(events);
-    if (n == 0) { return vec_new(); }
-    var in_cluster = svara_seq_detect_clusters(events);
-    var durs = svara_seq_durations(seq, in_cluster);
+    if (n == 0) { return svara_vec_empty(); }
+    if (svara_is_refused(voice) == 1) { return SVARA_ERR_COMPUTATION; }
+    var durs = svara_seq_durations(seq, svara_seq_detect_clusters(events));
     var pl = svara_seq_phoneme_list(seq);
+    if ((svara_is_err(durs) == 1) | (svara_is_err(pl) == 1)) { return SVARA_ERR_COMPUTATION; }
     var pv = 0;
     while (pv < vec_len(pl)) {
         if (svara_phoneme_is_valid(vec_get(pl, pv)) == 0) { return SVARA_ERR_INVALID_PHONEME; }
         pv = pv + 1;
     }
     var nasals = svara_detect_nasalization(pl);
+    if (svara_is_err(nasals) == 1) { return nasals; }
 
     var plan = svara_trajectory_plan(pl, durs, voice, sample_rate);
+    if (svara_is_err(plan) == 1) { return plan; }
     svara_trajectory_apply_speaking_rate(plan, SvPhonemeSequence_speaking_rate(seq));
     var total = svara_trajectory_total_samples(plan);
-    if (total == 0) { return vec_new(); }
+    if (total == 0) { return svara_vec_empty(); }
 
     # phoneme boundaries in samples
-    var boundaries = vec_new();
+    var boundaries = vec_with_capacity(n + 1);
+    if (boundaries == 0) { return SVARA_ERR_COMPUTATION; }
     vec_push(boundaries, 0);
     var offset = 0;
     var bi = 0;
@@ -792,10 +967,11 @@ fn svara_sequence_render_planned(seq, voice, sample_rate) {
     }
 
     var glottal = svara_voice_create_glottal_source(voice, sample_rate);
-    if (svara_is_err(glottal) == 1) { return SVARA_ERR_ARTICULATION; }
+    if (svara_is_err(glottal) == 1) { return svara_err_articulation(glottal); }
     var tract = svara_tract_new(sample_rate);
     if (svara_is_err(tract) == 1) { return tract; }
     var noise = svara_rng_new(17);
+    if (svara_is_err(noise) == 1) { return noise; }
     var out = svara_alloc_vec_room(total);   # becomes the returned vec (3.8.3)
     if (out == 0) { return SVARA_ERR_COMPUTATION; }
 
@@ -804,13 +980,15 @@ fn svara_sequence_render_planned(seq, voice, sample_rate) {
     # phoneme boundary -- 240 bytes of never-freed arena per output sample.
     # one reusable interpolated target for the whole render
     var target = svara_vowel_target_new(0, 0, 0, 0, 0);
-
-    var contours = vec_new();
+    var contours = vec_with_capacity(n);
+    if ((svara_is_err(target) == 1) | (contours == 0)) { return SVARA_ERR_COMPUTATION; }
     var ci = 0;
     while (ci < n) {
         var tv = SvPhonemeEvent_tone(vec_get(events, ci));
-        if (tv == SVARA_TONE_NONE) { vec_push(contours, 0); }
-        else { vec_push(contours, svara_tone_to_contour(tv)); }
+        var tc = 0;
+        if (tv != SVARA_TONE_NONE) { tc = svara_tone_to_contour(tv); }
+        if (svara_is_err(tc) == 1) { return tc; }
+        vec_push(contours, tc);
         ci = ci + 1;
     }
 

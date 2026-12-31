@@ -60,12 +60,16 @@ says, and a phoneme keeps its middle. Making the window smaller is not enough (s
   with them. Leave the public `svara_seq_crossfade` as it is.
 - Plosives place their closure and burst as fractions of the segment, so a longer
   segment moves the burst. Correct for it.
+- kiran's copy of the loop does this already, and what it found is in
+  [its issue](issues/2026-12-30-a-stream-that-returns-after-each-sound.md), section 2: keep
+  each crossfade shorter than the shorter of its two sounds, and the floor of 50 ms can
+  stay.
 - *Stream* must follow the same plan, at every speed.
 
 **First step.** A failing test in `tests/sequence.tcyr`: the rendered length equals the
 sum of `svara_seq_durations`, within one sample per event. Then change the callers of
-`svara_seq_crossfade_len`, which are `svara_seq_join` and `svara_seq_stream_at`, and the
-duration given to `svara_ph_synthesize_nasalized_raw`.
+`svara_seq_crossfade_len`, which are `svara_seq_join`, `svara_stream_begin` and
+`svara_stream_next`, and the duration given to `svara_ph_synthesize_nasalized_raw`.
 
 **Done when** that test holds for every sequence in the suite, the five sentences land
 between 150 and 220 words a minute, and *stream* still equals its reference bit for bit
@@ -101,8 +105,9 @@ phonemes in the default voice, as rms (2026-12-22):
 | Difference | 20 to 29 dB for most vowels | about 38 dB |
 
 In three sentences from espeak-ng the hissing parts are 4 to 8 dB *quieter* than the
-voiced ones. No published figure for natural /s/ against vowels was found that could be
-opened, so espeak-ng is the only yardstick so far. A program that scales speech to its
+voiced ones. kiran has since found a published figure: Harvey Fletcher, *Speech and Hearing*
+(1929), table X on page 74, which has /s/ 11 to 16 dB below the vowels. The table is in
+[its issue](issues/2026-12-30-a-stream-that-returns-after-each-sound.md), section 3. A program that scales speech to its
 loudest sample, as vansh does, sets the level by the consonants and makes the vowels
 quieter still.
 
@@ -121,7 +126,7 @@ against that of /a/. Then the gain table.
 
 **Done when** the test holds /s/, /ʃ/ and /f/ at or below the level of a stressed vowel
 in all three paths, and voiced fricatives still have both parts. The exact target is
-part of the decision: propose 4 to 8 dB below, as measured in espeak-ng.
+part of the decision: 4 to 8 dB below, as measured in espeak-ng, or Fletcher's 11 to 16.
 
 **Needs** the maintainer's yes, an ADR and a minor: every render that holds noise
 changes. This one does reach hoosh, which renders each phoneme with svara's own

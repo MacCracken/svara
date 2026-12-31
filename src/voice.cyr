@@ -56,9 +56,11 @@ struct SvVoiceProfile {
 }
 
 # params -- coordinated parameters for an effort level (Traunmüller & Eriksson 2000).
+# SVARA_ERR_COMPUTATION when the memory is refused.
 #must_use
 fn svara_effort_params(effort) {
     var p = alloc(sizeof(SvEffortParams));
+    if (p == 0) { return SVARA_ERR_COMPUTATION; }
     if (effort == SVARA_EFFORT_WHISPER) {
         SvEffortParams_set_model(p, SVARA_GLOTTAL_WHISPER);
         SvEffortParams_set_rd(p, SV_V_27);
@@ -116,9 +118,13 @@ fn svara_effort_params(effort) {
 }
 
 # ---- presets --------------------------------------------------------------
+# A voice is one allocation. When it is refused, each preset answers
+# SVARA_ERR_COMPUTATION, each builder below hands that on, and so does whatever renders
+# with it (ADR-0020).
 #must_use
 fn svara_voice_new_male() {
     var self = alloc(sizeof(SvVoiceProfile));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_base_f0(self, f64_from(120));
     SvVoiceProfile_set_f0_range(self, f64_from(40));
     SvVoiceProfile_set_formant_scale(self, F64_ONE);
@@ -135,6 +141,7 @@ fn svara_voice_new_male() {
 #must_use
 fn svara_voice_new_female() {
     var self = alloc(sizeof(SvVoiceProfile));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_base_f0(self, f64_from(220));
     SvVoiceProfile_set_f0_range(self, f64_from(50));
     SvVoiceProfile_set_formant_scale(self, SV_V_117);
@@ -151,6 +158,7 @@ fn svara_voice_new_female() {
 #must_use
 fn svara_voice_new_child() {
     var self = alloc(sizeof(SvVoiceProfile));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_base_f0(self, f64_from(300));
     SvVoiceProfile_set_f0_range(self, f64_from(60));
     SvVoiceProfile_set_formant_scale(self, SV_V_13);
@@ -169,52 +177,65 @@ fn svara_voice_default() { return svara_voice_new_male(); }
 
 # ---- builders (mutate + return self) --------------------------------------
 #must_use
-fn svara_voice_with_f0(self, f0) { SvVoiceProfile_set_base_f0(self, f0); return self; }
+fn svara_voice_with_f0(self, f0) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
+    SvVoiceProfile_set_base_f0(self, f0); return self;
+}
 # with_breathiness -- breathiness clamped to [0, 1]. Returns self, as do the with_* fns below.
 #must_use
 fn svara_voice_with_breathiness(self, b) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_breathiness(self, f64_clamp(b, 0, F64_ONE)); return self;
 }
 # with_vibrato_rate -- rate in Hz, floored at 0.
 #must_use
 fn svara_voice_with_vibrato_rate(self, rate) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_vibrato_rate(self, f64_max(rate, 0)); return self;
 }
 # with_vibrato_depth -- depth clamped to [0, 0.5].
 #must_use
 fn svara_voice_with_vibrato_depth(self, depth) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_vibrato_depth(self, f64_clamp(depth, 0, F64_HALF)); return self;
 }
 # with_jitter -- jitter clamped to [0, 0.05].
 #must_use
 fn svara_voice_with_jitter(self, j) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_jitter(self, f64_clamp(j, 0, SV_V_005)); return self;
 }
 # with_shimmer -- shimmer clamped to [0, 0.1].
 #must_use
 fn svara_voice_with_shimmer(self, s) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_shimmer(self, f64_clamp(s, 0, SV_V_01)); return self;
 }
 # with_formant_scale -- scale floored at 0.1.
 #must_use
 fn svara_voice_with_formant_scale(self, scale) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_formant_scale(self, f64_max(scale, SV_V_01)); return self;
 }
 # with_f0_range -- f0 range in Hz, floored at 0.
 #must_use
 fn svara_voice_with_f0_range(self, range) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_f0_range(self, f64_max(range, 0)); return self;
 }
 # with_bandwidth_widening -- factor clamped to [0, 2].
 #must_use
 fn svara_voice_with_bandwidth_widening(self, factor) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     SvVoiceProfile_set_bandwidth_widening(self, f64_clamp(factor, 0, F64_TWO)); return self;
 }
 
 # with_effort -- override breathiness + scale jitter/shimmer/f0_range to match effort.
 #must_use
 fn svara_voice_with_effort(self, effort) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     var p = svara_effort_params(effort);
+    if (svara_is_err(p) == 1) { return p; }
     SvVoiceProfile_set_breathiness(self, SvEffortParams_breathiness(p));
     SvVoiceProfile_set_jitter(self, f64_mul(SvVoiceProfile_jitter(self), SvEffortParams_jitter_scale(p)));
     SvVoiceProfile_set_shimmer(self, f64_mul(SvVoiceProfile_shimmer(self), SvEffortParams_shimmer_scale(p)));
@@ -239,9 +260,11 @@ fn svara_voice_copy_into(src, dst) {
 }
 
 # ---- glottal-source construction ------------------------------------------
-# create_glottal_source -- GlottalSource from the profile. Returns ptr or neg error.
+# create_glottal_source -- GlottalSource from the profile. Returns ptr or neg error:
+# svara_glottal_new's, or SVARA_ERR_COMPUTATION for a profile that was refused.
 #must_use
 fn svara_voice_create_glottal_source(self, sample_rate) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     var gs = svara_glottal_new(SvVoiceProfile_base_f0(self), sample_rate);
     if (svara_is_err(gs) == 1) { return gs; }
     svara_voice_to_glottal(self, gs);
@@ -262,7 +285,9 @@ fn svara_voice_to_glottal(self, gs) {
 # dB down at 3 kHz (ADR-0012, 3.9.0); whisper's 12 is its noise integrator's corner.
 #must_use
 fn svara_voice_create_glottal_source_with_effort(self, effort, sample_rate) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     var p = svara_effort_params(effort);
+    if (svara_is_err(p) == 1) { return p; }
     var gs = svara_glottal_new(SvVoiceProfile_base_f0(self), sample_rate);
     if (svara_is_err(gs) == 1) { return gs; }
     svara_glottal_set_breathiness(gs, SvEffortParams_breathiness(p));
@@ -280,10 +305,15 @@ fn svara_voice_create_glottal_source_with_effort(self, effort, sample_rate) {
 
 # ---- formant scaling ------------------------------------------------------
 # apply_formant_scale -- scale frequencies by formant_scale, bandwidths by
-# sqrt(f0/120) (+ optional singing widening at f0>300). Returns a new VowelTarget.
+# sqrt(f0/120) (+ optional singing widening at f0>300). Returns a new VowelTarget, or
+# SVARA_ERR_COMPUTATION when it is refused, or was: `target` may be what
+# svara_phoneme_formants answered.
 #must_use
 fn svara_voice_apply_formant_scale(self, target) {
-    return svara_voice_apply_formant_scale_into(self, target, alloc(sizeof(SvVowelTarget)));
+    if ((svara_is_refused(self) == 1) | (svara_is_refused(target) == 1)) { return SVARA_ERR_COMPUTATION; }
+    var dst = alloc(sizeof(SvVowelTarget));
+    if (dst == 0) { return SVARA_ERR_COMPUTATION; }
+    return svara_voice_apply_formant_scale_into(self, target, dst);
 }
 
 # apply_formant_scale_into -- as above, written into `dst`, which it returns. Every
@@ -311,7 +341,10 @@ fn svara_voice_apply_formant_scale_into(self, target, dst) {
 #must_use
 fn svara_voice_apply_formant_scale_with_effort(self, target, effort) {
     var base = svara_voice_apply_formant_scale(self, target);
-    var ebw = SvEffortParams_bandwidth_scale(svara_effort_params(effort));
+    if (svara_is_err(base) == 1) { return base; }
+    var p = svara_effort_params(effort);
+    if (svara_is_err(p) == 1) { return p; }
+    var ebw = SvEffortParams_bandwidth_scale(p);
     return svara_vowel_target_with_bandwidths(
       SvVowelTarget_f1(base), SvVowelTarget_f2(base), SvVowelTarget_f3(base),
       SvVowelTarget_f4(base), SvVowelTarget_f5(base),

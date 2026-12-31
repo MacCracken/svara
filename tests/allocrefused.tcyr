@@ -1,5 +1,11 @@
-# allocrefused.tcyr -- a refused allocation inside a naad constructor is reported,
-# never kept as a handle.
+# allocrefused.tcyr -- a refused allocation is reported, by whatever svara makes, and
+# never written through or kept as a handle (ADR-0020).
+#
+# naad's allocations came first, and the groups down to "one past the last request" are
+# about those, a tract's formant slots and a stream's buffers. The groups after them, of
+# 3.15.1, take every function of svara's that makes an object or renders, and refuse each
+# request it makes in turn. Through 3.15.0 the first of them ended the process at the
+# null page (ADR-0009, PH-3).
 #
 # From naad 2.3.4, noise_new, modulation_lfo_new and filter_biquad_new return
 # NAAD_ERR_ALLOCATION (-6) when one of their allocations is refused (naad
@@ -18,10 +24,7 @@
 #   FI_ONE   the Nth request only
 #   FI_FROM  the Nth request and every later one (a heap that stays exhausted)
 #
-# Naad's allocations are refused here, those that svara makes when a tract's formant
-# record first changes its length, and a stream's own (3.15.0). svara's other fixed-size
-# allocations still stop at the null page (ADR-0009, PH-3), which would end the run
-# rather than fail an assertion. They are located by measurement: each constructor's count is
+# The requests are located by measurement: each constructor's count is
 # taken here, so a toolchain whose vec_new allocates differently moves the indices,
 # not the expectations. Every loop has a floor, so it cannot pass by refusing
 # nothing, and a control refuses one past the last request.
@@ -41,6 +44,7 @@ include "src/rng.cyr"
 include "src/smooth.cyr"
 include "src/lod.cyr"
 include "src/formant.cyr"
+include "src/spectral.cyr"
 include "src/glottal.cyr"
 include "src/tract.cyr"
 include "src/voice.cyr"
@@ -48,6 +52,8 @@ include "src/phoneme.cyr"
 include "src/prosody.cyr"
 include "src/trajectory.cyr"
 include "src/sequence.cyr"
+include "src/pool.cyr"
+include "src/render.cyr"
 
 var FI_OFF = 0;
 var FI_ONE = 1;
@@ -321,7 +327,8 @@ assert_eq(seen_o >= 1, 1, "control: it did ask");
 # ================================================================
 test_group("a refused buffer ends a stream with SVARA_ERR_COMPUTATION");
 # On its first sequence a context takes its copy of the voice, its nasalization and the
-# pending samples, which here grow once.
+# pending samples. Through 3.15.0 it made four requests here, as the pending samples grew
+# from sound to sound; since 3.15.1 it knows beforehand how many there will be.
 # A sink that keeps nothing.
 fn fi_sink(user, samples, count) { return 0; }
 # A context that has rendered one phoneme, longer than the two events below, so that
@@ -341,7 +348,7 @@ fi_arm(FI_ONE, 0);
 var st_n = svara_sequence_render_into(pair, male, st_c, &fi_sink, 0);
 var N_ST = fi_disarm();
 assert_eq(st_n > 1984, 1, "control: with memory the two events stream, longer than either");
-assert_eq(N_ST, 4, "on four requests");
+assert_eq(N_ST, 3, "on three requests");
 reported = 0;
 k = 1;
 while (k <= N_ST) {
@@ -367,6 +374,324 @@ var t_after = svara_tract_new(SR);
 var seen_t2 = fi_disarm();
 assert_eq(seen_t2, N_T, "tract_new made exactly the measured requests");
 assert_eq(tract_renders(t_after), 1, "the tract built under the armed stand-in renders");
+
+# ================================================================
+# Every function that makes something. ar_make makes one of them, from the fixtures here,
+# which were made with memory, and returns it: an object, or 0 or a negative code.
+var AR_UNREPORTED = 0;   # refusals after which it returned an object all the same
+var AR_REQUESTS = 0;     # the requests refused
+var AR_BROKEN = 0;       # functions that made nothing with all the memory they want
+var AR_MISSED = 0;       # requests that were not made again, so that none was refused
+# What a function that answers a code did: 1 for SVARA_ERR_NONE, an object to ar_sweep.
+fn ar_code(e) {
+    if (e == SVARA_ERR_NONE) { return 1; }
+    return e;
+}
+var AR_V = svara_voice_new_male();
+var AR_T = svara_vowel_target_from_vowel(SVARA_VOWEL_A);
+var AR_F = svara_vowel_target_to_formants(AR_T);
+var AR_G = svara_glottal_new(F0, SR);
+var AR_TR = svara_tract_new(SR);
+var AR_C = svara_synthctx_new(AR_V, SR);
+var AR_EV = svara_phoneme_event_with_tone(SVARA_PH_VOWEL_A, 0.02, SVARA_STRESS_PRIMARY, SVARA_TONE_RISING);
+var AR_SEQ = svara_sequence_new();
+svara_sequence_push(AR_SEQ, AR_EV);
+svara_sequence_push(AR_SEQ, svara_phoneme_event_new(SVARA_PH_NASAL_N, 0.02, SVARA_STRESS_UNSTRESSED));
+svara_sequence_push(AR_SEQ, svara_phoneme_event_new(SVARA_PH_FRIC_S, 0.02, SVARA_STRESS_UNSTRESSED));
+svara_sequence_push(AR_SEQ, svara_phoneme_event_new(SVARA_PH_PLOSIVE_T, 0.02, SVARA_STRESS_UNSTRESSED));
+svara_sequence_push(AR_SEQ, svara_phoneme_event_new(SVARA_PH_DIPH_AI, 0.02, SVARA_STRESS_SECONDARY));
+var AR_IDS = svara_seq_phoneme_list(AR_SEQ);
+var AR_FLAGS = svara_seq_detect_clusters(svara_sequence_events(AR_SEQ));
+var AR_DURS = svara_seq_durations(AR_SEQ, AR_FLAGS);
+var AR_PLAN = svara_trajectory_plan(AR_IDS, AR_DURS, AR_V, SR);
+var AR_SOUND = svara_phoneme_synthesize(SVARA_PH_VOWEL_A, AR_V, SR, 0.02);
+var AR_SPEC = svara_spectral_analyze(AR_SOUND, SR);
+var AR_POOL = svara_pool_new(AR_V, SR);
+var ar_warm = svara_pool_render_batch(AR_POOL, AR_IDS, AR_DURS, AR_V);   # its context has its filters
+var AR_BATCH = svara_batch_new(AR_V, SR);
+var ar_put = svara_batch_extend(AR_BATCH, svara_sequence_events(AR_SEQ));
+var AR_OUT = svara_batch_render_all(AR_BATCH);
+var AR_P = 0;            # the phoneme that ar_phoneme and ar_nasalized render
+var AR_NAS = svara_nasalization_for_nasal(SVARA_PH_NASAL_M);
+
+# ar_tone -- a tone on a source that has no room for one yet.
+#must_use
+fn ar_tone() {
+    SvGlottalSource_set_tone_xs(AR_G, 0);
+    return ar_code(svara_glottal_set_tone(AR_G, SVARA_TONE_RISING, F0, 100));
+}
+
+# ar_built_voice -- a voice through every builder there is.
+#must_use
+fn ar_built_voice() {
+    var v = svara_voice_with_vibrato_depth(svara_voice_with_vibrato_rate(svara_voice_default(), 5.0), 0.03);
+    v = svara_voice_with_shimmer(svara_voice_with_jitter(svara_voice_with_breathiness(v, 0.1), 0.01), 0.02);
+    v = svara_voice_with_f0_range(svara_voice_with_formant_scale(svara_voice_with_f0(v, F0), 1.1), 30.0);
+    return svara_voice_with_effort(svara_voice_with_bandwidth_widening(v, 0.5), SVARA_EFFORT_LOUD);
+}
+
+# ar_ctx_renders -- a tone and an ejective /s/, which wants both filters, on a new context.
+#must_use
+fn ar_ctx_renders() {
+    var c = svara_synthctx_new(AR_V, SR);
+    if (svara_is_err(c) == 1) { return c; }
+    return svara_synthctx_synthesize_toned(c, SVARA_PH_EJECTIVE_S, AR_V, 0.02, 0, SVARA_TONE_LOW);
+}
+
+# ar_stressed -- a stress on two points inside the ends, which adds all three points of its own.
+#must_use
+fn ar_stressed() {
+    var c = svara_prosody_make(svara_prosody_add(svara_prosody_add(vec_new(), 0.45, 1.0), 0.55, 1.0), 1.0, 1.0);
+    if (svara_is_err(c) == 1) { return c; }
+    return ar_code(svara_prosody_apply_stress(c, SVARA_STRESS_PRIMARY, 0.5));
+}
+
+# ar_pushed_points -- a contour as a caller writes one, with no look at what svara_pt_new answers.
+#must_use
+fn ar_pushed_points() {
+    var v = vec_new();
+    if (v == 0) { return 0; }
+    vec_push(v, svara_pt_new(0, 1.0));
+    vec_push(v, svara_pt_new(1.0, 1.1));
+    return svara_prosody_make(v, 1.0, 1.0);
+}
+
+# ar_sequence -- twenty pushes, so that the events outgrow their first sixteen slots.
+#must_use
+fn ar_sequence() {
+    var s = svara_sequence_new();
+    if (svara_is_err(s) == 1) { return s; }
+    var i = 0;
+    while (i < 20) {
+        var e = svara_sequence_push(s, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.1, SVARA_STRESS_PRIMARY));
+        if (svara_is_err(e) == 1) {
+            if (svara_sequence_len(s) != i) { return 1; }   # not as it was
+            return e;
+        }
+        i = i + 1;
+    }
+    return s;
+}
+
+# ar_stream -- a stream on a new context.
+#must_use
+fn ar_stream() {
+    var c = svara_synthctx_new(AR_V, SR);
+    if (svara_is_err(c) == 1) { return c; }
+    return svara_stream_new(AR_SEQ, AR_V, c, F64_ONE);
+}
+
+# ar_streamed -- a sequence streamed whole on a new context.
+#must_use
+fn ar_streamed() {
+    var c = svara_synthctx_new(AR_V, SR);
+    if (svara_is_err(c) == 1) { return c; }
+    return svara_sequence_stream(AR_SEQ, AR_V, c, F64_ONE, &fi_sink, 0);
+}
+
+# ar_batch -- a batch by both ways in, rendered.
+#must_use
+fn ar_batch() {
+    var b = svara_batch_new(AR_V, SR);
+    if (svara_is_err(b) == 1) { return b; }
+    var e = svara_batch_push(b, SVARA_PH_VOWEL_A, 0.02, SVARA_STRESS_PRIMARY);
+    if (svara_is_err(e) == 1) { return e; }
+    e = svara_batch_extend(b, svara_sequence_events(AR_SEQ));
+    if (svara_is_err(e) == 1) {
+        if (svara_batch_len(b) != 1) { return 1; }   # not all or none
+        return e;
+    }
+    return svara_batch_render_all(b);
+}
+
+# A progress callback that keeps nothing.
+fn ar_progress(user, progress) { return 0; }
+
+# ar_make -- what number `w` makes: AR_MANY things that svara makes, then the two that the
+# next group asks for. A new constructor belongs here.
+#must_use
+fn ar_make(w) {
+    if (w == 0) { return svara_rng_new(1); }
+    if (w == 1) { return svara_smooth_new(0, SR); }
+    if (w == 2) { return svara_formant_new(f64_from(500), f64_from(80), F64_ONE); }
+    if (w == 3) { return svara_vowel_target_new(1.0, 2.0, 3.0, 4.0, 5.0); }
+    if (w == 4) { return svara_vowel_target_from_vowel(SVARA_VOWEL_I); }
+    if (w == 5) { return svara_vowel_target_to_formants(AR_T); }
+    if (w == 6) { return svara_vowel_target_interpolate(AR_T, AR_T, 0.5); }
+    if (w == 7) { return svara_formant_filter_new(AR_F, SR); }
+    if (w == 8) {
+        var five = svara_vowel_target_to_formants(svara_vowel_target_from_vowel(SVARA_VOWEL_I));
+        return svara_formant_filter_new(five, SR);
+    }
+    if (w == 9) { return svara_glottal_new(F0, SR); }
+    if (w == 10) { return svara_glottal_save(AR_G); }
+    if (w == 11) { return svara_glottal_restore(svara_glottal_save(AR_G)); }
+    if (w == 12) { return ar_tone(); }
+    if (w == 13) { return svara_tract_new(SR); }
+    if (w == 14) { return svara_tract_new(f64_from(7200)); }
+    if (w == 15) { return svara_tract_restore(svara_tract_save(AR_TR)); }
+    if (w == 16) { return svara_voice_new_male(); }
+    if (w == 17) { return svara_voice_new_female(); }
+    if (w == 18) { return svara_voice_new_child(); }
+    if (w == 19) { return ar_built_voice(); }
+    if (w == 20) { return svara_effort_params(SVARA_EFFORT_SOFT); }
+    if (w == 21) { return svara_voice_create_glottal_source(svara_voice_new_male(), SR); }
+    if (w == 22) {
+        return svara_voice_create_glottal_source_with_effort(svara_voice_new_male(), SVARA_EFFORT_LOUD, SR);
+    }
+    if (w == 23) { return svara_voice_apply_formant_scale(AR_V, svara_phoneme_formants(SVARA_PH_VOWEL_E)); }
+    if (w == 24) { return svara_voice_apply_formant_scale_with_effort(AR_V, AR_T, SVARA_EFFORT_SOFT); }
+    if (w == 25) { return svara_vot_for_plosive(SVARA_PH_PLOSIVE_P); }
+    if (w == 26) { return svara_nasalization_for_nasal(SVARA_PH_NASAL_M); }
+    if (w == 27) { return svara_detect_nasalization(AR_IDS); }
+    if (w == 28) { return svara_ph_fricative_formants(SVARA_PH_FRIC_S); }
+    if (w == 29) { return svara_synthctx_new(svara_voice_new_male(), SR); }
+    if (w == 30) { return svara_synthctx_restore(svara_synthctx_save(AR_C), AR_V); }
+    if (w == 31) { return ar_code(svara_synthctx_reset(svara_synthctx_new(AR_V, SR), AR_V, f64_from(48000))); }
+    if (w == 32) { return ar_ctx_renders(); }
+    if (w == 33) { return svara_pt_new(0.5, 1.1); }
+    if (w == 34) { return svara_prosody_flat(); }
+    if (w == 35) { return svara_prosody_from_pattern(SVARA_INTONATION_DECLARATIVE, F0); }
+    if (w == 36) { return svara_prosody_from_pattern(SVARA_INTONATION_INTERROGATIVE, F0); }
+    if (w == 37) { return svara_prosody_from_pattern(SVARA_INTONATION_CONTINUATION, F0); }
+    if (w == 38) { return svara_prosody_from_pattern(SVARA_INTONATION_EXCLAMATORY, F0); }
+    if (w == 39) { return svara_tone_to_contour(SVARA_TONE_DIPPING); }
+    if (w == 40) { return ar_stressed(); }
+    if (w == 41) { return ar_pushed_points(); }
+    if (w == 42) { return svara_trajectory_plan(AR_IDS, AR_DURS, AR_V, SR); }
+    if (w == 43) { return svara_trajectory_restore(svara_trajectory_save(AR_PLAN)); }
+    if (w == 44) { return svara_trajectory_formants_at(AR_PLAN, 100); }
+    if (w == 45) { return svara_catmull_rom_vowel(AR_T, AR_T, AR_T, AR_T, 0.5); }
+    if (w == 46) { return svara_spectral_analyze(AR_SOUND, SR); }
+    if (w == 47) { return svara_spectrum_estimate_formants(AR_SPEC, 5); }
+    if (w == 48) { return svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.1, SVARA_STRESS_PRIMARY); }
+    if (w == 49) {
+        return svara_phoneme_event_with_tone(SVARA_PH_VOWEL_A, 0.1, SVARA_STRESS_PRIMARY, SVARA_TONE_LOW);
+    }
+    if (w == 50) { return svara_phoneme_events_copy(svara_sequence_events(AR_SEQ)); }
+    if (w == 51) { return ar_sequence(); }
+    if (w == 52) { return svara_seq_voice_clone(AR_V); }
+    if (w == 53) { return svara_seq_durations(AR_SEQ, svara_seq_detect_clusters(svara_sequence_events(AR_SEQ))); }
+    if (w == 54) { return svara_seq_phoneme_list(AR_SEQ); }
+    if (w == 55) { return svara_sequence_render(AR_SEQ, AR_V, SR); }
+    if (w == 56) { return svara_sequence_render_planned(AR_SEQ, AR_V, SR); }
+    if (w == 57) { return ar_stream(); }
+    if (w == 58) { return ar_streamed(); }
+    if (w == 59) { return svara_pool_with_capacity(AR_V, SR, 0.02); }
+    if (w == 60) { return svara_pool_restore(svara_pool_save(AR_POOL), AR_V); }
+    if (w == 61) { return svara_pool_render_batch(AR_POOL, AR_IDS, AR_DURS, AR_V); }
+    if (w == 62) { return ar_batch(); }
+    if (w == 63) { return svara_batch_render_with_progress(AR_BATCH, &ar_progress, 0); }
+    if (w == 64) { return svara_batch_restore(svara_batch_save(AR_BATCH), AR_V); }
+    if (w == 65) { return svara_render_output_restore(svara_render_output_save(AR_OUT)); }
+    if (w == 66) { return svara_phoneme_synthesize(AR_P, AR_V, SR, 0.01); }
+    return svara_phoneme_synthesize_nasalized(AR_P, AR_V, SR, 0.01, AR_NAS);
+}
+const AR_MANY = 66;
+const AR_PHONEME = 66;
+const AR_NASALIZED = 67;
+
+# Refuse each request that ar_make(w) makes, alone and with every later one, and count what
+# it does not report. Returns how many requests it makes.
+fn ar_sweep(w) {
+    fi_arm(FI_ONE, 0);
+    var whole = ar_make(w);
+    var n = fi_disarm();
+    if ((svara_is_refused(whole) == 1) | (n == 0)) { AR_BROKEN = AR_BROKEN + 1; }
+    var k = 1;
+    while (k <= n) {
+        fi_arm(FI_ONE, k);
+        var one = ar_make(w);
+        var seen = fi_disarm();
+        if (svara_is_refused(one) == 0) { AR_UNREPORTED = AR_UNREPORTED + 1; }
+        fi_arm(FI_FROM, k);
+        var from = ar_make(w);
+        var seen2 = fi_disarm();
+        if (svara_is_refused(from) == 0) { AR_UNREPORTED = AR_UNREPORTED + 1; }
+        if ((seen < k) | (seen2 < k)) { AR_MISSED = AR_MISSED + 1; }
+        AR_REQUESTS = AR_REQUESTS + 2;
+        k = k + 1;
+    }
+    return n;
+}
+test_group("whatever makes an object reports each refusal");
+k = 0;
+while (k < AR_MANY) { ar_sweep(k); k = k + 1; }
+assert_eq(AR_BROKEN, 0, "control: with memory each makes what it is for, and asks for some");
+assert_eq(AR_REQUESTS > 1000, 1, "control: over a thousand refusals");
+assert_eq(AR_MISSED, 0, "control: each fell inside the function");
+assert_eq(AR_UNREPORTED, 0, "and every one of them is an error, none a fault and none an object");
+
+test_group("so does the synthesis of each phoneme, on objects of its own");
+AR_REQUESTS = 0;
+AR_UNREPORTED = 0;
+AR_BROKEN = 0;
+AR_P = 0;
+while (AR_P < SVARA_PHONEME_COUNT) {
+    ar_sweep(AR_PHONEME);
+    var ar_cl = svara_phoneme_class(AR_P);
+    if ((ar_cl == SVARA_CLASS_VOWEL) | (ar_cl == SVARA_CLASS_DIPHTHONG)) { ar_sweep(AR_NASALIZED); }
+    AR_P = AR_P + 1;
+}
+assert_eq(AR_BROKEN, 0, "control: with memory all 101 sound");
+assert_eq(AR_REQUESTS > 4000, 1, "control: over four thousand refusals");
+assert_eq(AR_MISSED, 0, "control: each fell inside the synthesis");
+assert_eq(AR_UNREPORTED, 0, "every one of them is an error");
+AR_P = SVARA_PH_VOWEL_A;
+fi_arm(FI_ONE, 1);
+var ar_memory = svara_phoneme_synthesize(SVARA_PH_VOWEL_A, AR_V, SR, 0.01);
+var ar_seen = fi_disarm();
+assert_eq(ar_memory, SVARA_ERR_COMPUTATION, "refused memory is SVARA_ERR_COMPUTATION");
+assert_eq(svara_phoneme_synthesize(SVARA_PH_VOWEL_A, svara_voice_with_f0(svara_voice_new_male(), 5.0), SR, 0.01),
+  SVARA_ERR_ARTICULATION, "control: and a voice at 5 Hz SVARA_ERR_ARTICULATION, as ever");
+
+# ================================================================
+test_group("a stream takes its memory before its first sound");
+# Every phoneme there is, each with a tone, on a new context: svara_stream_new takes what
+# they will need, and no svara_stream_next asks for more. At 7,200 Hz a new tract stands
+# on one formant, and a voice with a long throat gives it five.
+
+# ar_all -- the sounds a stream of all 101 phonemes makes, times 1,000, and the requests that
+# making them takes; or the error that ends it.
+#must_use
+fn ar_all(voice, rate) {
+    var s = svara_sequence_new();
+    var i = 0;
+    while (i < SVARA_PHONEME_COUNT) {
+        var secs = f64_add(0.01, f64_mul(0.0002, f64_from(i % 7)));
+        svara_sequence_push(s, svara_phoneme_event_with_tone(i, secs, i % 3, i % 9));
+        i = i + 1;
+    }
+    var st = svara_stream_new(s, voice, svara_synthctx_new(voice, rate), F64_ONE);
+    if (svara_is_err(st) == 1) { return st; }
+    fi_arm(FI_FROM, 1);
+    var r = 1;
+    var made = 0;
+    while (r == 1) { r = svara_stream_next(st, &fi_sink, 0); if (r == 1) { made = made + 1; } }
+    var asked = fi_disarm();
+    if (r < 0) { return r; }
+    return made * 1000 + asked;
+}
+assert_eq(ar_all(AR_V, SR), 101000, "101 sounds at 44.1 kHz, and not one request");
+var ar_deep = svara_voice_with_formant_scale(svara_voice_new_male(), 0.4);
+var ar_low = svara_tract_new(f64_from(7200));
+assert_eq(vec_len(SvVocalTract_formants(ar_low)), 1, "control: at 7,200 Hz a tract starts on one formant");
+# The hisses there lie above half the rate, so only the vowels and nasals are said.
+var ar_vowels = svara_sequence_new();
+svara_sequence_push(ar_vowels, svara_phoneme_event_with_tone(SVARA_PH_VOWEL_A, 0.05, 0, SVARA_TONE_LOW));
+svara_sequence_push(ar_vowels, svara_phoneme_event_new(SVARA_PH_NASAL_M, 0.05, 2));
+svara_sequence_push(ar_vowels, svara_phoneme_event_new(SVARA_PH_DIPH_AI, 0.05, 1));
+var ar_vc = svara_synthctx_new(ar_deep, f64_from(7200));
+var ar_vs = svara_stream_new(ar_vowels, ar_deep, ar_vc, F64_ONE);
+assert_eq(svara_is_err(ar_vs), 0, "a stream there");
+fi_arm(FI_FROM, 1);
+var ar_r = svara_stream_next(ar_vs, &fi_sink, 0) + svara_stream_next(ar_vs, &fi_sink, 0)
++ svara_stream_next(ar_vs, &fi_sink, 0);
+ar_r = ar_r * 10 + svara_stream_next(ar_vs, &fi_sink, 0);
+ar_seen = fi_disarm();
+assert_eq(ar_r, 30, "three sounds and the end");
+assert_eq(ar_seen, 0, "and not one request");
+assert_eq(vec_len(SvVocalTract_formants(SvSynthCtx_tract(ar_vc))), 5, "control: the tract got its five formants");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

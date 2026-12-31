@@ -14,9 +14,12 @@
 struct SvFormantKeypoint { time; target; resistance; }
 
 # keypoint_new -- target formants at sample `time`, with coarticulation `resistance`.
+# SVARA_ERR_COMPUTATION when it is refused, or `target` was.
 #must_use
 fn svara_keypoint_new(time, target, resistance) {
+    if (svara_is_err(target) == 1) { return target; }
     var k = alloc(sizeof(SvFormantKeypoint));
+    if (k == 0) { return SVARA_ERR_COMPUTATION; }
     SvFormantKeypoint_set_time(k, time);
     SvFormantKeypoint_set_target(k, target);
     SvFormantKeypoint_set_resistance(k, resistance);
@@ -54,9 +57,11 @@ struct SvKeypointState {
 struct SvTrajectoryState { keypoints: Vec<SvKeypointState>; total_samples: i64; }
 
 # keypoint_save -- flatten one keypoint (time, resistance + the target inline).
+# SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_keypoint_save(kp) {
     var st = alloc(sizeof(SvKeypointState));
+    if (st == 0) { return SVARA_ERR_COMPUTATION; }
     var t = SvFormantKeypoint_target(kp);
     SvKeypointState_set_time(st, SvFormantKeypoint_time(kp));
     SvKeypointState_set_resistance(st, SvFormantKeypoint_resistance(kp));
@@ -76,7 +81,7 @@ fn svara_keypoint_save(kp) {
 # keypoint_restore -- rebuild a keypoint, re-creating its VowelTarget.
 #must_use
 fn svara_keypoint_restore(st) {
-    if (st == 0) { return SVARA_ERR_COMPUTATION; }
+    if (svara_is_refused(st) == 1) { return SVARA_ERR_COMPUTATION; }
     var t = svara_vowel_target_with_bandwidths(
       SvKeypointState_f1(st), SvKeypointState_f2(st), SvKeypointState_f3(st),
       SvKeypointState_f4(st), SvKeypointState_f5(st),
@@ -85,15 +90,19 @@ fn svara_keypoint_restore(st) {
     return svara_keypoint_new(SvKeypointState_time(st), t, SvKeypointState_resistance(st));
 }
 
-# save -- snapshot a TrajectoryPlanner into its serializable form.
+# save -- snapshot a TrajectoryPlanner into its serializable form. SVARA_ERR_COMPUTATION
+# when any of it is refused.
 #must_use
 fn svara_trajectory_save(self) {
     var st = alloc(sizeof(SvTrajectoryState));
     var kps = SvTrajectoryPlanner_keypoints(self);
-    var out = vec_new();
+    var out = vec_with_capacity(vec_len(kps));
+    if ((st == 0) | (out == 0)) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < vec_len(kps)) {
-        vec_push(out, svara_keypoint_save(vec_get(kps, i)));
+        var k = svara_keypoint_save(vec_get(kps, i));
+        if (svara_is_err(k) == 1) { return k; }
+        vec_push(out, k);
         i = i + 1;
     }
     SvTrajectoryState_set_keypoints(st, out);
@@ -101,49 +110,75 @@ fn svara_trajectory_save(self) {
     return st;
 }
 
-# restore -- rebuild a TrajectoryPlanner from a state snapshot. Always succeeds:
+# restore -- rebuild a TrajectoryPlanner from a state snapshot. SVARA_ERR_COMPUTATION
+# for a state that is not whole, or refused memory, and nothing else:
 # a planner has no validated inputs of its own, and an empty keypoint list is a
 # legal planner (formants_at falls back to a neutral target).
 #must_use
 fn svara_trajectory_restore(st) {
     # A document missing `keypoints`, or with a null one, decodes to 0 (ADR-0002).
-    if (st == 0) { return SVARA_ERR_COMPUTATION; }
+    if (svara_is_refused(st) == 1) { return SVARA_ERR_COMPUTATION; }
     if (svara_vec_all_set(SvTrajectoryState_keypoints(st)) == 0) { return SVARA_ERR_COMPUTATION; }
-    var self = alloc(sizeof(SvTrajectoryPlanner));
-    SvTrajectoryPlanner_set_scratch_a(self, svara_vowel_target_new(0, 0, 0, 0, 0));
-    SvTrajectoryPlanner_set_scratch_b(self, svara_vowel_target_new(0, 0, 0, 0, 0));
-    var kps = vec_new();
     var src = SvTrajectoryState_keypoints(st);
+    var self = svara_trajectory_empty(vec_len(src));
+    if (svara_is_err(self) == 1) { return self; }
+    var kps = SvTrajectoryPlanner_keypoints(self);
     var i = 0;
     while (i < vec_len(src)) {
-        vec_push(kps, svara_keypoint_restore(vec_get(src, i)));
+        var k = svara_keypoint_restore(vec_get(src, i));
+        if (svara_is_err(k) == 1) { return k; }
+        vec_push(kps, k);
         i = i + 1;
     }
-    SvTrajectoryPlanner_set_keypoints(self, kps);
     SvTrajectoryPlanner_set_total_samples(self, SvTrajectoryState_total_samples(st));
     return self;
 }
 
+# trajectory_empty -- a planner of no samples, with room for `room` keypoints and its own
+# scratch. SVARA_ERR_COMPUTATION when any of it is refused.
+#must_use
+fn svara_trajectory_empty(room) {
+    var self = alloc(sizeof(SvTrajectoryPlanner));
+    var a = svara_vowel_target_new(0, 0, 0, 0, 0);
+    var b = svara_vowel_target_new(0, 0, 0, 0, 0);
+    var kps = vec_with_capacity(room);
+    if ((self == 0) | (svara_is_err(a) == 1) | (svara_is_err(b) == 1) | (kps == 0)) { return SVARA_ERR_COMPUTATION; }
+    SvTrajectoryPlanner_set_scratch_a(self, a);
+    SvTrajectoryPlanner_set_scratch_b(self, b);
+    SvTrajectoryPlanner_set_keypoints(self, kps);
+    SvTrajectoryPlanner_set_total_samples(self, 0);
+    return self;
+}
+
+# trajectory_keypoint -- add to `kps`, which has room for it, a keypoint at sample `time`
+# with the formants and the resistance of phoneme `p` in `voice`. SVARA_ERR_NONE, or
+# SVARA_ERR_COMPUTATION when any of it is refused.
+#must_use
+fn svara_trajectory_keypoint(kps, time, p, voice) {
+    var k = svara_keypoint_new(time, svara_voice_apply_formant_scale(voice, svara_phoneme_formants(p)),
+      svara_phoneme_coarticulation_resistance(p));
+    if (svara_is_err(k) == 1) { return k; }
+    vec_push(kps, k);
+    return SVARA_ERR_NONE;
+}
+
 # plan -- build a trajectory from parallel phonemes (vec<int>) + durations (vec<f64>).
-# Returns SVARA_ERR_INVALID_DURATION if the two vecs differ in length.
+# Returns SVARA_ERR_INVALID_DURATION if the two vecs differ in length, and
+# SVARA_ERR_COMPUTATION when any memory is refused, or one of the vecs was.
 #must_use
 fn svara_trajectory_plan(phonemes, durations, voice, sample_rate) {
-    var self = alloc(sizeof(SvTrajectoryPlanner));
-    SvTrajectoryPlanner_set_scratch_a(self, svara_vowel_target_new(0, 0, 0, 0, 0));
-    SvTrajectoryPlanner_set_scratch_b(self, svara_vowel_target_new(0, 0, 0, 0, 0));
-    var kps = vec_new();
+    if ((svara_is_refused(phonemes) == 1) | (svara_is_refused(durations) == 1)) { return SVARA_ERR_COMPUTATION; }
     var np = vec_len(phonemes);
     # Rust asserts the two lengths equal and panics. Unchecked, a short `durations`
     # aborted in vec_get and a long one was silently truncated.
     if (vec_len(durations) != np) { return SVARA_ERR_INVALID_DURATION; }
-    if (np == 0) {
-        SvTrajectoryPlanner_set_keypoints(self, kps);
-        SvTrajectoryPlanner_set_total_samples(self, 0);
-        return self;
-    }
+    var self = svara_trajectory_empty(np + 2);
+    if ((svara_is_err(self) == 1) | (np == 0)) { return self; }
+    var kps = SvTrajectoryPlanner_keypoints(self);
 
     # sample offset at each phoneme boundary
-    var boundaries = vec_new();
+    var boundaries = vec_with_capacity(np + 1);
+    if (boundaries == 0) { return SVARA_ERR_COMPUTATION; }
     vec_push(boundaries, 0);
     var offset = 0;
     var i = 0;
@@ -155,24 +190,19 @@ fn svara_trajectory_plan(phonemes, durations, voice, sample_rate) {
     var total = offset;
 
     # leading keypoint at time 0
-    var p0 = vec_get(phonemes, 0);
-    vec_push(kps, svara_keypoint_new(0, svara_voice_apply_formant_scale(voice, svara_phoneme_formants(p0)),
-        svara_phoneme_coarticulation_resistance(p0)));
+    var e = svara_trajectory_keypoint(kps, 0, vec_get(phonemes, 0), voice);
+    if (svara_is_err(e) == 1) { return e; }
     # midpoint keypoint per phoneme
     i = 0;
     while (i < np) {
-        var ph = vec_get(phonemes, i);
         var mid = (vec_get(boundaries, i) + vec_get(boundaries, i + 1)) / 2;
-        vec_push(kps, svara_keypoint_new(mid, svara_voice_apply_formant_scale(voice, svara_phoneme_formants(ph)),
-            svara_phoneme_coarticulation_resistance(ph)));
+        e = svara_trajectory_keypoint(kps, mid, vec_get(phonemes, i), voice);
+        if (svara_is_err(e) == 1) { return e; }
         i = i + 1;
     }
     # trailing keypoint at end
-    var pl = vec_get(phonemes, np - 1);
-    vec_push(kps, svara_keypoint_new(total, svara_voice_apply_formant_scale(voice, svara_phoneme_formants(pl)),
-        svara_phoneme_coarticulation_resistance(pl)));
-
-    SvTrajectoryPlanner_set_keypoints(self, kps);
+    e = svara_trajectory_keypoint(kps, total, vec_get(phonemes, np - 1), voice);
+    if (svara_is_err(e) == 1) { return e; }
     SvTrajectoryPlanner_set_total_samples(self, total);
     return self;
 }
@@ -224,6 +254,7 @@ fn svara_traj_cr(a, b, c, d, t) {
 #must_use
 fn svara_catmull_rom_vowel(p0, p1, p2, p3, t) {
     var out = svara_vowel_target_new(0, 0, 0, 0, 0);
+    if (svara_is_err(out) == 1) { return out; }
     svara_catmull_rom_vowel_into(p0, p1, p2, p3, t, out);
     return out;
 }
@@ -319,6 +350,7 @@ fn svara_trajectory_formants_at(self, sample) {
     # A fresh target, filled by the _into form, which a one-keypoint plan copies
     # rather than hands out (Rust's target.clone()).
     var out = svara_vowel_target_new(0, 0, 0, 0, 0);
+    if (svara_is_err(out) == 1) { return out; }
     svara_trajectory_formants_at_into(self, sample, out);
     return out;
 }

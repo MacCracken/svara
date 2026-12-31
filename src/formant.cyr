@@ -33,10 +33,12 @@ var SVARA_AMP_4 = 0x3FC999999999999A;   # 0.2
 struct SvFormant { frequency: f64; bandwidth: f64; amplitude: f64; }
 
 # formant_new -- center frequency (Hz), bandwidth (Hz), linear amplitude. Stored as given:
-# svara_formant_filter_new is what validates them.
+# svara_formant_filter_new is what validates them. SVARA_ERR_COMPUTATION when its memory
+# is refused.
 #must_use
 fn svara_formant_new(frequency, bandwidth, amplitude) {
     var self = alloc(sizeof(SvFormant));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvFormant_set_frequency(self, frequency);
     SvFormant_set_bandwidth(self, bandwidth);
     SvFormant_set_amplitude(self, amplitude);
@@ -67,10 +69,13 @@ struct SvVowelTarget {
     b1: f64; b2: f64; b3: f64; b4: f64; b5: f64;
 }
 
-# with_bandwidths -- explicit frequencies and bandwidths.
+# with_bandwidths -- explicit frequencies and bandwidths. SVARA_ERR_COMPUTATION when its
+# memory is refused, as every function here that makes a target.
 #must_use
 fn svara_vowel_target_with_bandwidths(f1, f2, f3, f4, f5, b1, b2, b3, b4, b5) {
-    return svara_vowel_target_set(alloc(sizeof(SvVowelTarget)), f1, f2, f3, f4, f5, b1, b2, b3, b4, b5);
+    var dst = alloc(sizeof(SvVowelTarget));
+    if (dst == 0) { return SVARA_ERR_COMPUTATION; }
+    return svara_vowel_target_set(dst, f1, f2, f3, f4, f5, b1, b2, b3, b4, b5);
 }
 
 # set -- overwrite all ten components of `dst` and return it. The one place a
@@ -101,7 +106,9 @@ fn svara_vowel_target_new(f1, f2, f3, f4, f5) {
 # from_vowel -- Hillenbrand et al. (1995) male averages, per-vowel bandwidths.
 #must_use
 fn svara_vowel_target_from_vowel(vowel) {
-    return svara_vowel_target_from_vowel_into(vowel, alloc(sizeof(SvVowelTarget)));
+    var dst = alloc(sizeof(SvVowelTarget));
+    if (dst == 0) { return SVARA_ERR_COMPUTATION; }
+    return svara_vowel_target_from_vowel_into(vowel, dst);
 }
 
 # from_vowel_into -- as from_vowel, written into `dst`, which it returns. For a
@@ -160,9 +167,12 @@ fn svara_vowel_target_from_vowel_into(vowel, dst) {
 }
 
 # to_formants -- vec of 5 Formant pointers (F1..F5) with default amplitudes.
+# SVARA_ERR_COMPUTATION when it is refused, or for a target that was.
 #must_use
 fn svara_vowel_target_to_formants(self) {
+    if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
     var out = svara_formant_scratch_vec();
+    if (svara_is_err(out) == 1) { return out; }
     svara_vowel_target_to_formants_into(self, out);
     return out;
 }
@@ -196,11 +206,18 @@ fn svara_vowel_target_to_formants_into(self, out) {
 
 # formant_scratch_vec -- a reusable vec of five zeroed SvFormant structs, for
 # callers that refresh formants every sample and must not allocate to do it.
+# SVARA_ERR_COMPUTATION when any of the six is refused.
 #must_use
 fn svara_formant_scratch_vec() {
     var v = vec_new();
+    if (v == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
-    while (i < SVARA_VOWEL_FORMANT_COUNT) { vec_push(v, svara_formant_new(0, 0, 0)); i = i + 1; }
+    while (i < SVARA_VOWEL_FORMANT_COUNT) {
+        var f = svara_formant_new(0, 0, 0);
+        if (svara_is_err(f) == 1) { return f; }
+        vec_push(v, f);
+        i = i + 1;
+    }
     return v;
 }
 
@@ -240,6 +257,7 @@ fn svara_vowel_target_interpolate_into(from, to, t, out) {
 #must_use
 fn svara_vowel_target_interpolate(from, to, t) {
     var r = alloc(sizeof(SvVowelTarget));
+    if (r == 0) { return SVARA_ERR_COMPUTATION; }
     svara_vowel_target_interpolate_into(from, to, t, r);
     return r;
 }
@@ -348,11 +366,14 @@ fn svara_formant_bank_slot(self, i) {
     return SvFormantBank_slot(self) + i * SV_FSLOT_BYTES;
 }
 
-# bank_new -- build from a vec of Formant pointers.
+# bank_new -- build from a vec of Formant pointers. SVARA_ERR_COMPUTATION when any of its
+# three blocks is refused.
 #must_use
 fn svara_formant_bank_new(formants, sample_rate) {
     var self = alloc(sizeof(SvFormantBank));
     var slot = alloc(SVARA_MAX_FORMANTS * SV_FSLOT_BYTES);
+    var trig = alloc(SVARA_MAX_FORMANTS * 64);
+    if ((self == 0) | (slot == 0) | (trig == 0)) { return SVARA_ERR_COMPUTATION; }
     svara_formant_zero_buf(slot, SVARA_MAX_FORMANTS * SV_FSLOT_BYTES / 8);
     SvFormantBank_set_slot(self, slot);
     SvFormantBank_set_xin1(self, 0); SvFormantBank_set_xin2(self, 0);
@@ -361,7 +382,6 @@ fn svara_formant_bank_new(formants, sample_rate) {
     if (n > SVARA_MAX_FORMANTS) { n = SVARA_MAX_FORMANTS; }
     SvFormantBank_set_count(self, n);
 
-    var trig = alloc(SVARA_MAX_FORMANTS * 64);
     svara_formant_zero_buf(trig, SVARA_MAX_FORMANTS * 8);
     SvFormantBank_set_trig(self, trig);
     SvFormantBank_set_out_coef(self, 0);
@@ -490,9 +510,11 @@ const SV_DC_X_PREV = offsetof(SvDcBlocker, x_prev);
 const SV_DC_Y_PREV = offsetof(SvDcBlocker, y_prev);
 
 # dc_blocker_new -- one-pole DC blocker with its corner near 20 Hz at `sample_rate`.
+# SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_dc_blocker_new(sample_rate) {
     var self = alloc(sizeof(SvDcBlocker));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     # alpha = 1 - (TAU * 20 / sample_rate)
     SvDcBlocker_set_alpha(self, f64_sub(F64_ONE, f64_div(f64_mul(F64_TAU, f64_from(20)), sample_rate)));
     SvDcBlocker_set_x_prev(self, 0);
@@ -628,14 +650,21 @@ fn svara_formant_validate_target(target, sample_rate) {
     return svara_formant_check(SvVowelTarget_f5(target), SvVowelTarget_b5(target), sample_rate, ny, bs);
 }
 
-# new -- validate then build. Errors: SVARA_ERR_INVALID_FORMANT.
+# new -- validate then build. Errors: SVARA_ERR_INVALID_FORMANT, and
+# SVARA_ERR_COMPUTATION for refused memory, its own or that of `formants`.
 #must_use
 fn svara_formant_filter_new(formants, sample_rate) {
+    if (svara_is_refused(formants) == 1) { return SVARA_ERR_COMPUTATION; }
     var v = svara_formant_validate(formants, sample_rate);
     if (svara_is_err(v) == 1) { return v; }
     var self = alloc(sizeof(SvFormantFilter));
-    SvFormantFilter_set_bank(self, svara_formant_bank_new(formants, sample_rate));
-    SvFormantFilter_set_dc(self, svara_dc_blocker_new(sample_rate));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
+    var bank = svara_formant_bank_new(formants, sample_rate);
+    if (svara_is_err(bank) == 1) { return bank; }
+    var dc = svara_dc_blocker_new(sample_rate);
+    if (svara_is_err(dc) == 1) { return dc; }
+    SvFormantFilter_set_bank(self, bank);
+    SvFormantFilter_set_dc(self, dc);
     SvFormantFilter_set_sample_rate(self, sample_rate);
     return self;
 }

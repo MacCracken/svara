@@ -109,11 +109,43 @@ fn svara_vec_all_set(v) {
     return 1;
 }
 
-# A fresh vec holding the same words as `v`. For a vec svara keeps: Rust moves or
-# clones what it keeps, so a caller's later write must not reach svara's copy.
+# ---- refused memory (ADR-0020, 3.15.1) -------------------------------------------
+# A function that makes an object answers SVARA_ERR_COMPUTATION when any of the memory
+# for it is refused. `alloc`, `vec_new` and `vec_with_capacity` answer 0, and what is
+# written through that ends the process; `vec_push` ends it itself.
+
+# is_refused -- 1 if `p` is no object: 0, from an allocation, or a negative code, from a
+# constructor. A function that takes what another one has just made asks this, so that
+# the two can stand in one expression.
+#must_use
+fn svara_is_refused(p) {
+    if (p <= 0) { return 1; }
+    return 0;
+}
+
+# vec_empty -- an empty vec, or SVARA_ERR_COMPUTATION when its memory is refused.
+#must_use
+fn svara_vec_empty() {
+    var v = vec_new();
+    if (v == 0) { return SVARA_ERR_COMPUTATION; }
+    return v;
+}
+
+# vec_append -- vec_push that reports: SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION with the
+# vec as it was, when its growth is refused.
+#must_use
+fn svara_vec_append(v, x) {
+    if (vec_push_a(default_alloc(), v, x) < 0) { return SVARA_ERR_COMPUTATION; }
+    return SVARA_ERR_NONE;
+}
+
+# A fresh vec holding the same words as `v`, or SVARA_ERR_COMPUTATION when it is
+# refused. For a vec svara keeps: Rust moves or clones what it keeps, so a caller's
+# later write must not reach svara's copy.
 #must_use
 fn svara_vec_copy(v) {
-    var c = vec_new();
+    var c = vec_with_capacity(vec_len(v));
+    if (c == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < vec_len(v)) { vec_push(c, vec_get(v, i)); i = i + 1; }
     return c;
@@ -151,22 +183,22 @@ fn svara_vec_room_bytes(n) { return n * 8; }
 # vec_adopt -- a vec holding the n f64s at `buf`, an allocation `bytes` long. When
 # they all lie inside it the vec keeps `buf` itself, with `bytes` / 8 slots, and only
 # its 24-byte header is new; a buffer shorter than n * 8 is copied, never written
-# past. n = 0 gives an empty vec. A refused allocation ends the process, as
-# vec_push's does.
+# past. n = 0 gives an empty vec. SVARA_ERR_COMPUTATION for a refused allocation, which
+# through 3.15.0 ended the process.
 #must_use
 fn svara_vec_adopt(buf, n, bytes) {
-    if (n <= 0) { return vec_new(); }
+    if (n <= 0) { return svara_vec_empty(); }
     var slots = bytes / 8;
     var data = buf;
     if (slots < n) {
         data = svara_alloc_samples(n);
-        if (data == 0) { svara_alloc_refused(); }
+        if (data == 0) { return SVARA_ERR_COMPUTATION; }
         var i = 0;
         while (i < n) { store64(data + i * 8, load64(buf + i * 8)); i = i + 1; }
         slots = n;
     }
     var v = vec_from_buf(data, n, slots);
-    if (v == 0) { svara_alloc_refused(); }
+    if (v == 0) { return SVARA_ERR_COMPUTATION; }
     return v;
 }
 
@@ -222,11 +254,12 @@ fn svara_samples_acc_append(acc, src, n) {
 #must_use
 fn svara_samples_acc_len(acc) { return load64(acc + 8); }
 
-# samples_acc_vec -- the appended samples as a vec that keeps the buffer.
+# samples_acc_vec -- the appended samples as a vec that keeps the buffer, or
+# SVARA_ERR_COMPUTATION when its header is refused.
 #must_use
 fn svara_samples_acc_vec(acc) {
     var len = load64(acc + 8);
-    if (len == 0) { return vec_new(); }
+    if (len == 0) { return svara_vec_empty(); }
     return svara_vec_adopt(load64(acc), len, load64(acc + 16) * 8);
 }
 
@@ -280,8 +313,9 @@ fn svara_lock_release(cell, held) {
 
 # End the process over a refused allocation, as Rust's allocator does. For the few
 # places that used to catch the 0 and answer anyway: fault injection found them
-# returning a wrong result as if it were right (0 energy, no formants, an f0
-# multiplier of 1). Elsewhere a refusal already fails stop or returns an error.
+# returning a wrong result as if it were right (0 energy, an f0 multiplier of 1). They
+# answer a number, and any number would be believed. Everywhere else a refusal is an
+# error code (ADR-0020).
 fn svara_alloc_refused() {
     syscall(SYS_WRITE, 2, "svara: allocation refused\n", 26);
     syscall(SYS_EXIT, 1);
@@ -293,6 +327,15 @@ fn svara_alloc_refused() {
 fn svara_is_err(code) {
     if (code < 0) { return 1; }
     return 0;
+}
+
+# err_articulation -- what a synthesis returns when its source or filter could not be
+# made for the reason `e`: refused memory as it is, and whatever else as
+# SVARA_ERR_ARTICULATION, as the Rust does. So a caller can tell the two apart.
+#must_use
+fn svara_err_articulation(e) {
+    if (e == SVARA_ERR_COMPUTATION) { return e; }
+    return SVARA_ERR_ARTICULATION;
 }
 
 # Static name for an error code (diagnostics / logging).

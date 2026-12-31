@@ -43,9 +43,11 @@ fn svara_smooth_new(initial, sample_rate) {
 }
 
 # with_time(initial, smooth_time_secs, sample_rate) -- custom time constant.
+# SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_smooth_with_time(initial, smooth_time_secs, sample_rate) {
     var self = alloc(sizeof(SvSmoothedParam));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvSmoothedParam_set_current(self, initial);
     SvSmoothedParam_set_target(self, initial);
     SvSmoothedParam_set_alpha(self, svara_smooth_alpha_from_time(smooth_time_secs, sample_rate));

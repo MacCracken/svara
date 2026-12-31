@@ -53,7 +53,7 @@ has no Rust counterpart beyond the `logging` Cargo feature.
 | `phoneme` | 101-phoneme inventory + synthesis + context | `SVARA_PH_*`, `SvSynthCtx`, `SvNasalization`, `SvVOT` |
 | `prosody` | Pitch, timing, stress | `SvProsodyContour`, `SvF0Point`, `SVARA_TONE_*` |
 | `trajectory` | Formant trajectory planning | `SvTrajectoryPlanner`, `SvFormantKeypoint` |
-| `sequence` | Phoneme sequencing + coarticulation | `SvPhonemeSequence`, `SvPhonemeEvent` |
+| `sequence` | Phoneme sequencing + coarticulation, whole or one sound at a time | `SvPhonemeSequence`, `SvPhonemeEvent`, `SvStream` |
 | `pool` | Pooled synthesis context | `SvSynthesisPool` |
 | `render` | Batch rendering | `SvBatchRenderer`, `SvRenderOutput`, `SvRenderProgress` |
 | `bridge` | 19 scalar maps from sibling components | (free functions) |
@@ -80,6 +80,9 @@ collide silently.
    `SvTrajectoryPlanner` lays down formant keypoints, and every output sample
    interpolates a target (Catmull-Rom between interior keypoints, resistance-
    weighted against linear; eased linear at the edges) and re-targets the tract.
+5. **`svara_stream_next`** — *3* on a context, one event for each call. The stream holds
+   where it is, and the context the samples that the next sound's fade-in may still
+   change. `svara_sequence_render_into` and `svara_sequence_stream` are loops around it.
 
 ## Constraints that shape the code
 
@@ -100,9 +103,15 @@ the stdlib's freelist since 3.15.0, not from `alloc`. A caller may route `alloc`
 arena of its own (`alloc_push`) and take the arena back, and the global must not point
 into it (`tests/scratch.tcyr`).
 
-`tests/allocbudget.tcyr` pins the result as marginal arena bytes per sample. See
-[ADR-0001](../adr/0001-signed-index-and-float-conversion-hazards.md) for the
-related allocation-failure discipline.
+`tests/allocbudget.tcyr` pins the result as marginal arena bytes per sample.
+
+**`alloc` answers 0, and nothing stops.** So a constructor looks at what it got and
+answers `SVARA_ERR_COMPUTATION`, and whoever takes an object asks whether it is one
+(`svara_is_refused`). `tests/allocrefused.tcyr` refuses each request of every constructor
+in turn; add a new one to its list. See
+[ADR-0020](../adr/0020-a-refused-allocation-is-an-error.md), and
+[ADR-0001](../adr/0001-signed-index-and-float-conversion-hazards.md) for sizes that no
+allocator can serve.
 
 **Cyrius emits scalar code.** There is no auto-vectorization. A bit-identical
 AVX2 formant bank was prototyped and reverted — it bought ~5%, because the loop

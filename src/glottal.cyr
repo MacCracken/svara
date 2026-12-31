@@ -4,13 +4,13 @@
 # Whisper (noise-only), Creaky (irregular LF). f32 -> f64 throughout.
 #
 # Backend (per the port's locked decision): aspiration/whisper noise uses naad's
-# NoiseGenerator (White); vibrato uses naad's Lfo (Sine). svara's own PCG32 rng
-# still drives jitter/shimmer/creaky-period/diplophonia. The fallback path's
-# vibrato_phase field is dropped (naad-backend uses the Lfo).
+# NoiseGenerator (White); vibrato uses naad's Lfo (Sine), moved on by whole periods
+# as the Rust's fallback path moves its vibrato_phase (ADR-0018). svara's own PCG32
+# rng still drives jitter/shimmer/creaky-period/diplophonia.
 #
 # Requires (from the build/test unit, in order): stdlib alloc/vec/math/ganita,
 # hisab (calc_monotone_cubic_checked), goonj, naad (noise_new/noise_next_sample/
-# NOISE_WHITE, modulation_lfo_new/modulation_lfo_next_value/
+# NOISE_WHITE, modulation_lfo_new/modulation_lfo_raw_sample/
 # modulation_lfo_set_frequency/MODULATION_LFO_SINE, MODULATION_SH_SEED/
 # xorshift32_signed_f32, naad_is_err, the NoiseGenerator and Lfo accessors),
 # error.cyr, rng.cyr. A GlottalSource serializes through SvGlottalState
@@ -46,7 +46,8 @@ var SV_G_LN10_OVER_10 = 0x3FCD791C5F888823;   # ln(10) / 10 = 0.2302585092994046
 # a default male /a/ from svara_phoneme_synthesize (0.5 s at 44.1 kHz) has 3.10.0's RMS
 # to within 1e-6 dB: the maintainer chose to keep that loudness when the pulse gained
 # its closing phase. Solved by iteration, because the breathiness noise it does not
-# scale is part of the RMS. Other vowels move by a few dB either way.
+# scale is part of the RMS. Other vowels move by a few dB either way. That was at the
+# pitch of then, 4 % too low; since 3.15.1 that /a/ is 2.1 dB louder (ADR-0018).
 var SV_G_ROSENBERG_GAIN = 0x401C85755B31F2F0;
 var SV_G_TL_HZ = 0x40A7700000000000;          # 3000.0, where Klatt's TL is read
 var SV_G_NOISE_SEED = 42;                     # the aspiration noise's seed (naad's NoiseGenerator)
@@ -144,7 +145,8 @@ fn svara_f0_in_range(f0) {
 }
 
 # new -- f0 in [20, 2000] Hz, sample_rate > 0 finite. Returns ptr or neg error:
-# SVARA_ERR_COMPUTATION when naad refuses an allocation for the noise or the LFO.
+# SVARA_ERR_COMPUTATION when any of its memory is refused, naad's for the noise and the
+# LFO too.
 #must_use
 fn svara_glottal_new(f0, sample_rate) {
     if (svara_f0_in_range(f0) == 0) { return SVARA_ERR_INVALID_PITCH; }
@@ -152,15 +154,17 @@ fn svara_glottal_new(f0, sample_rate) {
     if (svara_is_finite(sample_rate) == 0) { return SVARA_ERR_INVALID_FORMANT; }
 
     var self = alloc(sizeof(SvGlottalSource));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     svara_glottal_defaults(self, f0, sample_rate);
     SvGlottalSource_set_tone_xs(self, 0);
     SvGlottalSource_set_tone_ys(self, 0);
-    SvGlottalSource_set_rng(self, svara_rng_new(SVARA_RNG_DEFAULT_SEED));
+    var rng = svara_rng_new(SVARA_RNG_DEFAULT_SEED);
+    if (svara_is_err(rng) == 1) { return rng; }
+    SvGlottalSource_set_rng(self, rng);
     # From naad 2.3.4 both constructors return NAAD_ERR_ALLOCATION (-6) for a
     # refused allocation (naad ADR-0010). Kept as a handle, that code built a
     # source that looked whole and faulted at first use: a refused noise
-    # allocation at 0xfffffffffffffffa on the first sample, away from the null
-    # page where ADR-0009 says every other refusal in svara stops. The sample
+    # allocation at 0xfffffffffffffffa on the first sample. The sample
     # rate was validated above, so a refused allocation is the only error left.
     # [measured: tests/allocrefused.tcyr; gdb si_addr on the unfixed tree]
     var nz = noise_new(NOISE_WHITE, SV_G_NOISE_SEED);
@@ -271,10 +275,12 @@ struct SvGlottalState {
     noise_cell: i64; lfo_phase: f64; lfo_sh_value: f64; lfo_rng_cell: i64;
 }
 
-# save -- snapshot a GlottalSource into its serializable form.
+# save -- snapshot a GlottalSource into its serializable form. SVARA_ERR_COMPUTATION when
+# its memory is refused.
 #must_use
 fn svara_glottal_save(self) {
     var st = alloc(sizeof(SvGlottalState));
+    if (st == 0) { return SVARA_ERR_COMPUTATION; }
     SvGlottalState_set_model(st, SvGlottalSource_model(self));
     SvGlottalState_set_rd(st, SvGlottalSource_rd(self));
     SvGlottalState_set_lf_ta(st, SvGlottalSource_lf_ta(self));
@@ -317,7 +323,7 @@ fn svara_glottal_restore(st) {
     # Refuse what Rust's serde refuses: no document, a model outside the enum, a
     # diplophonia phase that is not a bool, and a non-finite vibrato rate, which
     # serde_json writes as null and cannot read back.
-    if (st == 0) { return SVARA_ERR_COMPUTATION; }
+    if (svara_is_refused(st) == 1) { return SVARA_ERR_COMPUTATION; }
     var model = SvGlottalState_model(st);
     if ((model < SVARA_GLOTTAL_ROSENBERG) | (model > SVARA_GLOTTAL_CREAKY)) { return SVARA_ERR_COMPUTATION; }
     var dp = SvGlottalState_diplo_phase(st);
@@ -345,8 +351,8 @@ fn svara_glottal_restore(st) {
     var r = SvGlottalSource_rng(g);
     SvRng_set_state(r, SvGlottalState_rng_state(st));
     SvRng_set_inc(r, SvGlottalState_rng_inc(st));
-    # Through set_vibrato so the naad Lfo's frequency and depth follow the fields
-    # (it clamps, exactly as a live caller would go through it).
+    # Through set_vibrato so the naad Lfo's frequency follows the field (it clamps,
+    # exactly as a live caller would go through it).
     svara_glottal_set_vibrato(g, SvGlottalState_vibrato_rate(st), SvGlottalState_vibrato_depth(st));
     # ...then the naad handles' own state, AFTER set_vibrato, which would
     # otherwise leave the Lfo at its construction phase.
@@ -442,17 +448,16 @@ fn svara_glottal_set_creaky(self, rd) {
     SvGlottalSource_set_tilt_state(self, 0);
 }
 
-# set_vibrato -- rate Hz (>=0), depth fraction [0,0.5]. Updates the naad LFO.
+# set_vibrato -- f0 swings by `depth`, a fraction of it in [0, 0.5], to either side of
+# the f0 that is set, `rate` times a second (>= 0; 0 is none). The LFO gets the rate.
+# It keeps its own depth of 1: through 3.15.0 it got `depth` as well, which then counted
+# twice (ADR-0018).
 fn svara_glottal_set_vibrato(self, rate, depth) {
     var r = f64_max(rate, 0);
     var d = f64_clamp(depth, 0, F64_HALF);
     SvGlottalSource_set_vibrato_rate(self, r);
     SvGlottalSource_set_vibrato_depth(self, d);
-    if (f64_gt(r, 0) == 1) {
-        var lfo = SvGlottalSource_vibrato_lfo(self);
-        modulation_lfo_set_frequency(lfo, r);
-        Lfo_set_depth(lfo, d);
-    }
+    if (f64_gt(r, 0) == 1) { modulation_lfo_set_frequency(SvGlottalSource_vibrato_lfo(self), r); }
 }
 
 # ---- getters --------------------------------------------------------------
@@ -582,6 +587,19 @@ fn svara_prosody_eval(xs, ys, n, tc) {
     return r;
 }
 
+# tone_room -- the two buffers a source keeps its tone's points in, taken when it has
+# none yet. SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION when they are refused.
+#must_use
+fn svara_glottal_tone_room(self) {
+    if (load64(self + SV_GS_TONE_XS) != 0) { return SVARA_ERR_NONE; }
+    var xs = alloc(64);
+    var ys = alloc(64);
+    if ((xs == 0) | (ys == 0)) { return SVARA_ERR_COMPUTATION; }
+    store64(self + SV_GS_TONE_XS, xs);
+    store64(self + SV_GS_TONE_YS, ys);
+    return SVARA_ERR_NONE;
+}
+
 # set_tone -- voice a lexical tone over the next `span` samples (ADR-0016, 3.13.0).
 # At each period start in that span the source sets f0 to base_f0 times the tone's
 # contour at the fraction of the span elapsed, the f0 render_planned's per-sample
@@ -593,15 +611,9 @@ fn svara_prosody_eval(xs, ys, n, tc) {
 fn svara_glottal_set_tone(self, tone, base_f0, span) {
     store64(self + SV_GS_TONE_N, 0);
     if ((tone < SVARA_TONE_HIGH) | (tone > SVARA_TONE_HIGH_FALLING)) { return SVARA_ERR_NONE; }
-    var xs = load64(self + SV_GS_TONE_XS);
-    if (xs == 0) {
-        xs = alloc(64);
-        var ys0 = alloc(64);
-        if ((xs == 0) | (ys0 == 0)) { return SVARA_ERR_COMPUTATION; }
-        store64(self + SV_GS_TONE_XS, xs);
-        store64(self + SV_GS_TONE_YS, ys0);
-    }
-    var n = svara_tone_points_into(tone, xs, load64(self + SV_GS_TONE_YS));
+    var room = svara_glottal_tone_room(self);
+    if (svara_is_err(room) == 1) { return room; }
+    var n = svara_tone_points_into(tone, load64(self + SV_GS_TONE_XS), load64(self + SV_GS_TONE_YS));
     store64(self + SV_GS_TONE_BASE, base_f0);
     store64(self + SV_GS_TONE_SPAN, span);
     store64(self + SV_GS_TONE_POS, 0);
@@ -694,15 +706,31 @@ fn svara_glottal_whisper_sample(self) {
     return filtered;
 }
 
+# vibrato_step -- move the vibrato's LFO on by the period that has just ended, and
+# return its sine there, from -1 to 1. A period is current_period samples, so that is
+# rate * current_period / sample_rate of a turn; the whole turns are dropped, as a fast
+# vibrato on a slow voice can make several in one period.
+#
+# naad's modulation_lfo_next_value moves an LFO on by one sample. Through 3.15.0 it was
+# called once for each period, so a vibrato of 5 Hz at 120 Hz turned 0.014 times a
+# second (ADR-0018).
+#must_use
+fn svara_glottal_vibrato_step(self) {
+    var lfo = load64(self + SV_GS_VIBRATO_LFO);
+    var secs = f64_div(load64(self + SV_GS_CURRENT_PERIOD), load64(self + SV_GS_SAMPLE_RATE));
+    var phase = f64_add(Lfo_phase(lfo), f64_mul(Lfo_frequency(lfo), secs));
+    Lfo_set_phase(lfo, f64_fract(phase));
+    return modulation_lfo_raw_sample(lfo);
+}
+
 # new_period -- begin a new glottal cycle: vibrato -> jitter -> creaky period
 # multiplication -> shimmer -> diplophonia. rng draw ORDER is load-bearing.
 fn svara_glottal_new_period(self) {
     var vibrato_mod = F64_ONE;
     if (f64_gt(load64(self + SV_GS_VIBRATO_RATE), 0) == 1) {
-        var lfo_val = modulation_lfo_next_value(load64(self + SV_GS_VIBRATO_LFO));
-        # 1 + depth * (lfo_val*2 - 1)
+        # 1 + depth * sin, around the f0 that is set (ADR-0018)
         vibrato_mod = f64_add(F64_ONE,
-          f64_mul(load64(self + SV_GS_VIBRATO_DEPTH), f64_sub(f64_mul(lfo_val, F64_TWO), F64_ONE)));
+          f64_mul(load64(self + SV_GS_VIBRATO_DEPTH), svara_glottal_vibrato_step(self)));
     }
     var effective_f0 = f64_mul(load64(self + SV_GS_F0), vibrato_mod);
 

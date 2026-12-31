@@ -12,7 +12,7 @@ compiles into *your* binary. Add it to your `cyrius.cyml`:
 ```toml
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.15.0"
+tag = "3.15.1"
 modules = ["dist/svara.cyr"]
 ```
 
@@ -152,7 +152,7 @@ The per-sample synthesis path inside svara allocates nothing; that is pinned by
 - A warmed `svara_synthctx_*` context allocates **nothing** per phoneme, for every
   class (`tests/allocbudget.tcyr` pins it). The first phoneme of a class builds
   what the context keeps for it, such as a frication filter. `svara_synthctx_new`
-  is 2,840 bytes at 3.15.0. Through 3.6.4 a warmed context kept 160 to 1,048 bytes a phoneme.
+  is 2,840 bytes since 3.15.0. Through 3.6.4 a warmed context kept 160 to 1,048 bytes a phoneme.
 - ⚠ `svara_sequence_render` keeps every sample about twice, and the default
   allocator never frees. Each phoneme gets a new glottal source, tract and sample
   buffer, and the crossfade writes the output into one more. 3.8.3 measured 24 bytes
@@ -191,9 +191,10 @@ if (svara_is_err(n) == 1) { return n; }    # n: samples passed to the sink
   than a short consonant, so the stream holds back the longest fade-in in the
   plan, not just the next one.
 - **What a later event would refuse is refused before the first sample**: an
-  invalid phoneme, a bad duration, or a stressed f0 outside 20 to 2,000 Hz. A
-  failure only rendering can find, such as a refused allocation, can still come
-  mid-stream, and the samples already passed on stand.
+  invalid phoneme, a bad duration, a stressed f0 outside 20 to 2,000 Hz, and since
+  3.15.1 any memory. A failure only rendering can find, such as a hiss that lies above
+  half the sample rate, can still come mid-stream, and the samples already passed on
+  stand.
 - Give each thread its own context. A voice may be shared.
 
 **A server that must answer each request alike** resets the context between two
@@ -230,6 +231,35 @@ if (n == SVARA_ERR_STOPPED) { return 0; }   # nothing after that block was rende
 - A speed of 0, below 0, infinite or NaN is `SVARA_ERR_INVALID_DURATION`, for an empty
   sequence too.
 
+**A game makes one sound at a time**, with a stream (3.15.1). The two functions above
+come back when the whole sentence is made, and a frame has 16 ms for everything:
+
+```
+var st = svara_stream_new(seq, voice, ctx, 1.0);     # when somebody begins to speak
+if (svara_is_err(st) == 1) { return st; }            # they stay silent; nothing was made
+
+# whenever the mixer is about to need more
+if (svara_stream_passed(st) < wanted) {
+    var r = svara_stream_next(st, &my_sink, mixer);  # 1 made, 0 over, or an error
+}
+```
+
+- **Its samples are `svara_sequence_stream`'s**, which is a loop around it.
+- **`svara_stream_new` is where it can fail.** It checks every event and lets the context
+  take all the memory they will need, so `svara_stream_next` allocates nothing. What is
+  left for later is a sink that says stop, and a hiss above half the sample rate.
+- `svara_stream_total` is known from the start, for a sound object that wants its length.
+  `svara_stream_block` is the most samples that one call of the sink gets.
+- The sequence, the voice and the context stay yours, and have to stay as they are until
+  the stream is over. A context serves one stream at a time.
+- `svara_stream_begin` puts a stream into `sizeof(SvStream)` bytes of your own, to use
+  again for the next sentence.
+- Thirty-two sounds, 1.8 s at 48 kHz, take 16.3 ms in all, and the longest single call
+  1.1 ms (x86_64, 3.15.1).
+
+To render single phonemes on a context without allocating, call `svara_synthctx_prepare`
+for each beforehand, with its voice, its length in samples and its tone.
+
 ⚠ **Keep a context out of an arena that you reset.** A context takes memory when it
 first needs a filter, a longer buffer or another number of formants, from whatever
 serves `alloc` at that moment. If that is an arena (`alloc_push`, cyrius 6.7.19), the
@@ -241,6 +271,27 @@ buffer for the samples it holds back and the next phoneme together, which can be
 than any phoneme and depends on the sequence and the speed. What svara itself keeps
 between calls, the spectral and prosody scratch, is out of the arena's reach since
 3.15.0. For events in an arena there is `svara_phoneme_event_new_a`.
+
+## When memory runs out
+
+Since 3.15.1 every constructor and every render answers `SVARA_ERR_COMPUTATION` when it is
+refused memory ([ADR-0020](../adr/0020-a-refused-allocation-is-an-error.md)). Through 3.15.0
+most of them ended the process.
+
+- **An error goes through what takes it**, so a chain is asked once, at its end:
+
+  ```
+  var ctx = svara_synthctx_new(svara_voice_with_f0(svara_voice_new_male(), 110.0), sr);
+  if (svara_is_err(ctx) == 1) { return ctx; }
+  ```
+
+- `svara_phoneme_event_new` and its two siblings answer 0. `svara_sequence_push` takes that
+  0 and answers `SVARA_ERR_COMPUTATION`, with the sequence as it was. `svara_is_refused(p)`
+  is 1 for both, 0 and an error.
+- ⚠ `svara_spectral_rms_level`, the other measures of a spectrum and `svara_prosody_f0_at`
+  still end the process, with a message. They answer a number, and any number would be
+  believed. None of them is on the way from a text to its samples. A tone's contour has at
+  most five points, which need no memory.
 
 ## Threads
 
@@ -355,6 +406,21 @@ Since 3.14.0 it uses the free path's plosive and trill: per-plosive voice-onset 
 aspiration on /p t k/, and a trill amplitude-modulated at 15 to 25 Hz. If you render through a
 context, its plosives and trills change; nothing else does. See
 [ADR-0017](../adr/0017-one-plosive-and-one-trill-for-both-paths.md).
+
+## The pitch that was asked for (3.15.1)
+
+Through 3.15.0, as in the Rust, a vibrato stood still at its lowest, so every voice with one,
+which is every preset, lay its vibrato's whole depth below its f0: 3 to 5 %, or 53 to 89 cents.
+Since 3.15.1 the f0 swings by the depth, at the rate, around the f0 that is set. See
+[ADR-0018](../adr/0018-the-vibrato-moves-by-whole-periods.md).
+
+- A voice that you tuned by ear is now higher by that much.
+- For a steady voice call `svara_voice_with_vibrato_rate(voice, 0)`.
+- Levels move with the pitch, as harmonics move against the formants: by -8 to +10 dB for single
+  vowels in the presets.
+
+Diphthongs on a context change too, by at most -38 dB of themselves at 0.2 s, and take a sixth of
+the time ([ADR-0019](../adr/0019-a-glide-on-a-context-moves-every-64-samples.md)).
 
 ## Quality scaling
 

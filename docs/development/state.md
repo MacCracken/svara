@@ -5,6 +5,16 @@
 
 ## Version
 
+**3.15.1** (2026-12-30) — **the pitch that was asked for, and one sound at a time.** Three findings
+of kiran's. The vibrato stood still at its lowest, 3 to 5 % below every voice (ADR-0018); a diphthong
+on a context took seven times as long as a vowel (ADR-0019); and a refused allocation ended the
+process (ADR-0020). `svara_stream_new` and `svara_stream_next` make one sound for each call and
+allocate nothing after the first. The sound changes in every voice with a vibrato and in every
+diphthong on a context; with the vibrato's rate at 0 everything else is 3.15.0's, bit for bit:
+3,212,911 values of all render paths, on x86_64 and on aarch64. Released as a patch, as the maintainer asked.
+What kiran found on the roadmap's first two items stands in its issue, which stays open for them.
+**1,761 assertions / 30 suites**, `cyrius audit` exit 0.
+
 **3.15.0** (2026-12-24) — **a context to use again, a stream to stop, and cyrius 6.7.24.**
 `svara_synthctx_reset` makes a used context as new and `svara_sequence_stream` renders at a speed
 for a sink that can end it, both asked for by hoosh; `svara_phoneme_event_new_a` is shabda's. The
@@ -481,10 +491,10 @@ pool, batch renderer, bridge maps). The module port is complete.
 
 ## Tests
 
-1,642 `.tcyr` assertions across 29 suites: error / rng / smooth / lod / formant /
+1,761 `.tcyr` assertions across 30 suites: error / rng / smooth / lod / formant /
 spectral / glottal / tract / voice / phoneme / prosody / trajectory / sequence /
 pool / render / bridge / **serde** / **hardening** / **allocbudget** /
-**allocrefused** / **scratch** / **concurrency** / **stream** / **reset** /
+**allocrefused** / **scratch** / **concurrency** / **stream** / **reset** / **pitch** /
 **oracle** / **integration** / **synthpaths** / **logging** (+ the `svara.tcyr` smoke) — all passing, all lint-clean. One build warning, on purpose:
 `allocrefused.tcyr` redefines `alloc`, and cyrius reports the duplicate. Run one suite: `cyrius test tests/<mod>.tcyr`;
 the whole tree recursively: `cyrius test tests`. `tests/logging.tcyr` needs
@@ -513,14 +523,20 @@ These are not plain parity ports and exist for reasons worth knowing:
 - **`logging.tcyr` (19 off / 76 on)** — the `-D LOGGING` contract. The OFF half
   asserts the six instrumented entry points still behave identically, which is
   what proves the `#ifdef` blocks in their return paths changed nothing.
-- **`stream.tcyr` (84, 3.8.0)** — `svara_sequence_render_into`, bit for bit against
+- **`stream.tcyr` (131, 3.8.0)** — `svara_sequence_render_into`, bit for bit against
   `svara_seq_crossfade` over the segments a second context renders, including a
   fade-in that reaches back past the previous phoneme. Its length is
   `svara_sequence_render`'s, and every up-front refusal comes before any sample.
   Since 3.15.0 also `svara_sequence_stream`: five speeds against a reference that
   divides the plan itself, 1.0 against `svara_sequence_render_into`, the speeds it refuses,
   and a sink that stops it on its first, third or last call. And a sequence that begins
-  with an event under one sample, which a new context refused through 3.14.0.
+  with an event under one sample, which a new context refused through 3.14.0. Since 3.15.1
+  what lies between two calls of a `svara_stream_next`: one sound and one call of the sink
+  each, two streams side by side, and what ends one.
+- **`pitch.tcyr` (49, 3.15.1)** — the f0 from one period to the next, which no suite looked
+  at. Three vibratos against the figures of the Rust's own-phase backend, seven against the
+  law at every period start, and the three presets through three render paths by what the
+  sound itself shows. On 3.15.0 it fails 26 of its 49.
 - **`reset.tcyr` (58, 3.15.0)** — a context that has rendered, then
   `svara_synthctx_reset`, against a new one: every field a render can read, down to
   naad's generators and filters, and then all 101 phonemes in a row. At its own rate,
@@ -534,13 +550,11 @@ These are not plain parity ports and exist for reasons worth knowing:
   and spectral paths hammered from two or four threads, each result compared bit
   for bit with one computed alone. Against 3.6.4's source every check fails, up to
   310,349 mismatches. Needs the stdlib `thread` leaf, declared for it alone.
-- **`allocrefused.tcyr` (39, 3.6.4)** — replaces the stdlib `alloc` and refuses
-  each allocation naad makes for svara's glottal source and tract, located by
-  measured counts, never by written-down indices. A refused naad allocation must
-  come back as `SVARA_ERR_COMPUTATION`, not as a handle. Against the unfixed glottal
-  source it reports 0 of 6 and `restore` ends the run. Since 3.15.0 it also refuses each
-  allocation of a tract's formant slots, which must leave the tract as it was, and each
-  that a stream makes on a context's first sequence.
+- **`allocrefused.tcyr` (55, 3.6.4)** — replaces the stdlib `alloc` and refuses requests by
+  measured counts, never by written-down indices. It began with what naad allocates for the
+  source and the tract, and since 3.15.1 it refuses each request of 66 functions, and of the
+  synthesis of all 101 phonemes, alone and with every later one: 10,028 refusals, each of
+  which must be an error. A new constructor belongs in its list.
 - **`allocbudget.tcyr` (124)** — each `_into` variant compared **bit for bit**
   against the allocating function it replaced (exact `assert_eq` on raw f64
   patterns, not tolerances: same arithmetic, same order, so it holds on every
@@ -554,7 +568,7 @@ These are not plain parity ports and exist for reasons worth knowing:
 
 ## Benchmarks
 
-17 hot-path benches in `benches/hotpath.bcyr` (auto-discovered by `cyrius bench`),
+18 hot-path benches in `benches/hotpath.bcyr` (auto-discovered by `cyrius bench`),
 results in [`../benchmarks.md`](../benchmarks.md), history in `benches/history.csv`
 (via `./scripts/bench-history.sh`). Per-sample loops are batch-timed to remove
 per-call clock overhead: glottal ~43 ns, formant ~73 ns, tract ~114 ns/sample —
@@ -579,10 +593,10 @@ All green on the 6.7.24 pin:
 
 | Gate | Command | Result |
 |---|---|---|
-| fmt | `cyrfmt --check <f>` | clean (48 files) |
+| fmt | `cyrfmt --check <f>` | clean (49 files) |
 | lint | `cyrlint <f>` | 0 warnings, 0 untracked deferrals |
-| docs | `cyrdoc --check <f>` | 0 undocumented (406 public fns across 18 modules, plus `tests/` and `benches/`) |
-| tests | `cyrius test tests` / bare `cyrius test` | 29/29 suites, 1,642 assertions |
+| docs | `cyrdoc --check <f>` | 0 undocumented (425 public fns across 18 modules, plus `tests/` and `benches/`) |
+| tests | `cyrius test tests` / bare `cyrius test` | 30/30 suites, 1,761 assertions; the same under `--bounds`, `--aarch64` (qemu) and `--win` (wine) |
 | **examples** | `cyrius build examples/*.cyr` + run | 5/5 build and run (CI) |
 | **tests/benches lint** | `cyrfmt --check` + `cyrlint` per file | `cyrius audit` walks these now, but its lint leg sums warnings only; this step also fails on untracked deferrals |
 | **logging** | `./scripts/check-logging.sh` | builds + passes with AND without `-D LOGGING` (57 more assertions on) |
@@ -590,7 +604,7 @@ All green on the 6.7.24 pin:
 | fuzz | `cyrius fuzz` (+ `--poison`, `--bounds`) | 2,400 cases in 15 groups over the public API, 0 failures in each mode; each JSON case also decodes 8 byte-damaged documents that `svara_validate_json` accepts; replay one with `./fz <case>` |
 | coverage | `cyrius coverage --exec` | 376/405 fns executed (92%); logging's 16 need `-D LOGGING`, `svara_alloc_refused` exits, and 12 others no suite enters |
 | deny | `cyrius deny src/main.cyr` | 23 deps, 0 violations |
-| bench | `cyrius bench` | 2/2 bench files, 17 hot-path benches |
+| bench | `cyrius bench` | 2/2 bench files, 18 hot-path benches |
 | **aggregate** | **`cyrius audit`** | **exits 0** — but see below |
 
 
@@ -627,7 +641,7 @@ this pin `cyrius fmt <file>` **rewrites in place** (it does not print to stdout)
 
 ## Dependencies
 
-Pinned tags as of **3.15.0**; see [`dependency-watch.md`](dependency-watch.md) for
+Pinned tags as of **3.15.1**, the same as 3.15.0's; see [`dependency-watch.md`](dependency-watch.md) for
 the upgrade policy and the symbols svara actually consumes.
 
 | Dep | Pin | Declared | What svara uses |
@@ -670,7 +684,8 @@ Six repos name svara in their manifests, read on 2026-12-24:
 | vansh 0.2.0 | 3.14.0 | 6.7.24 | 2.3.5 / 3.6.0 / 2.3.2 | the voices; it speaks through shabda |
 
 jalwa 1.5.2 gets svara through dhvani and calls nothing of it. A consumer that takes 3.15.0
-moves cyrius (to 6.7.23 or later), hisab, naad and goonj in the same step.
+moves cyrius (to 6.7.23 or later), hisab, naad and goonj in the same step. kiran 2.0.0, being
+ported, takes svara 3.15.0 and speaks on the context path, with a copy of the stream's loop of its own.
 
 ## Serde — 22 derived types, and a decided boundary
 

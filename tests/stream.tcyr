@@ -20,6 +20,9 @@
 # 6. svara_sequence_stream (3.15.0, asked for by hoosh) is the same stream at a speed,
 #    which divides the durations and the transition window, and a negative answer from
 #    its sink ends it. svara_sequence_render_into goes on whatever its sink answers.
+# 7. svara_stream_next (3.15.1, asked for by kiran) makes one sound and comes back. Both
+#    functions above are loops around it, so what holds for their samples holds for its;
+#    the last groups are about what lies between two calls.
 
 include "lib/hisab.cyr"
 include "lib/goonj.cyr"
@@ -56,6 +59,9 @@ fn st_sink(user, samples, count) {
     while (i < count) { vec_push(user, load64(samples + i * 8)); i = i + 1; }
     return 0;
 }
+
+# A sink that keeps nothing.
+fn st_silent(user, samples, count) { return 0; }
 
 var ST_RC = 0;
 
@@ -503,6 +509,152 @@ assert_eq(svara_sequence_render_into(sentence, male, svara_synthctx_new(male, SR
 assert_eq(SINK_CALLS, whole_calls, "all the way");
 assert_eq(svara_err_name(SVARA_ERR_STOPPED), svara_err_name(0 - 7), "control: SVARA_ERR_STOPPED is -7");
 assert_eq(streq(svara_err_name(SVARA_ERR_STOPPED), "stopped by the sink"), 1, "and has its own name");
+
+# ================================================================
+test_group("3.15.1: a stream makes one sound for each call, and comes back");
+# ================================================================
+ST_STOP_AT = 0;
+ST_ANSWER = 0;
+var nctx = svara_synthctx_new(male, SR);
+var nst = svara_stream_new(tsent, male, nctx, 1.3);
+assert_eq(svara_is_err(nst), 0, "a stream of the toned sentence at speed 1.3");
+assert_eq(svara_stream_passed(nst), 0, "has passed nothing on");
+var nwant = st_reference_at(tsent, male, SR, 1.3);
+assert_eq(svara_stream_total(nst), vec_len(nwant), "and knows how many samples it will");
+var ST_MOST = 0;   # what one call of st_most_sink had at the most
+# st_stop_sink that notes the largest count.
+fn st_most_sink(user, samples, count) {
+    if (count > ST_MOST) { ST_MOST = count; }
+    return st_stop_sink(user, samples, count);
+}
+var ngot = vec_new();
+SINK_CALLS = 0;
+SINK_EMPTY = 0;
+var n_ones = 0;
+var n_twice = 0;
+var n_off = 0;
+var nr = 1;
+while (nr == 1) {
+    var n_before = SINK_CALLS;
+    nr = svara_stream_next(nst, &st_most_sink, ngot);
+    if (nr == 1) { n_ones = n_ones + 1; }
+    if (SINK_CALLS - n_before > 1) { n_twice = n_twice + 1; }
+    if (svara_stream_passed(nst) != vec_len(ngot)) { n_off = n_off + 1; }
+}
+assert_eq(n_ones, NS, "it answers 1 for each of its sixteen events");
+assert_eq(nr, 0, "and then 0");
+assert_eq(svara_stream_next(nst, &st_most_sink, ngot), 0, "and 0 again");
+assert_eq(st_diff(ngot, nwant), 0, "its samples are the reference's, bit for bit");
+assert_eq(n_twice, 0, "no call of it calls the sink more than once");
+assert_eq(SINK_EMPTY, 0, "or with no samples");
+assert_eq(n_off, 0, "and it counts what it passes on");
+assert_eq((ST_MOST > 0) & (ST_MOST <= svara_stream_block(nst)), 1, "no call has more samples than it said");
+# One sound a call: after the first the source has voiced one vowel, and the second is
+# not begun.
+var octx = svara_synthctx_new(male, SR);
+var ost = svara_stream_new(three, male, octx, F64_ONE);
+var ogot = vec_new();
+assert_eq(svara_stream_next(ost, &st_sink, ogot), 1, "the first of three vowels");
+assert_eq(SvRng_state(SvGlottalSource_rng(SvSynthCtx_glottal(octx))), SvRng_state(rng1), "and no more than that");
+
+# The most that waits at once: after two vowels, which overlap by nearly half, a tap that
+# overlaps little with the longest sound behind it. All of it has to fit the buffer that
+# svara_stream_begin took, which is not to be written past.
+var fits = svara_sequence_new();
+svara_sequence_push(fits, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.1, U));
+svara_sequence_push(fits, svara_phoneme_event_new(SVARA_PH_VOWEL_O, 0.1, U));
+svara_sequence_push(fits, svara_phoneme_event_new(SVARA_PH_TAP_FLAP, 0.02, U));
+svara_sequence_push(fits, svara_phoneme_event_new(SVARA_PH_VOWEL_I, 0.12, U));
+SvPhonemeSequence_set_transition_window(fits, 0);
+var fctx = svara_synthctx_new(male, SR);
+var fst = svara_stream_new(fits, male, fctx, F64_ONE);
+var f_most = 0;
+nr = 1;
+while (nr == 1) {
+    var f_passed = svara_stream_passed(fst);
+    nr = svara_stream_next(fst, &st_silent, 0);
+    var f_lay = svara_stream_passed(fst) - f_passed + SvStream_pending(fst);
+    if (f_lay > f_most) { f_most = f_lay; }
+}
+assert_eq(f_most > SvStream_longest(fst), 1, "control: more waits than the longest sound");
+assert_eq(f_most <= SvSynthCtx_xf_cap(fctx), 1, "and it fits the buffer");
+
+# ================================================================
+test_group("3.15.1: two streams at once, and one storage for one after the other");
+# ================================================================
+var tw_a = svara_stream_new(sentence, male, svara_synthctx_new(male, SR), F64_ONE);
+var tw_b: i64[sizeof(SvStream) / 8];
+assert_eq(svara_stream_begin(&tw_b, tsent, female, svara_synthctx_new(female, SR), F64_TWO), SVARA_ERR_NONE,
+  "a second stream, in storage of the caller's");
+var ga = vec_new();
+var gb = vec_new();
+var ra = 1;
+var rb2 = 1;
+while ((ra == 1) | (rb2 == 1)) {
+    ra = svara_stream_next(tw_a, &st_sink, ga);
+    rb2 = svara_stream_next(&tw_b, &st_sink, gb);
+}
+assert_eq(ra + rb2, 0, "both come to their end");
+assert_eq(st_diff(ga, st_reference(sentence, male, SR)), 0, "each has its own samples, bit for bit");
+assert_eq(st_diff(gb, st_reference_at(tsent, female, SR, F64_TWO)), 0, "and the other one's do not show");
+# The same storage and the same context, reset, for the next sentence; it asks for no memory.
+var tw_c = SvStream_ctx(&tw_b);
+assert_eq(svara_synthctx_reset(tw_c, female, SR), SVARA_ERR_NONE, "the context reset");
+var tw_used = alloc_used();
+assert_eq(svara_stream_begin(&tw_b, tsent, female, tw_c, F64_TWO), SVARA_ERR_NONE, "the same storage begins again");
+var tw_n = 0;
+while (svara_stream_next(&tw_b, &st_silent, 0) == 1) { tw_n = tw_n + 1; }
+assert_eq(tw_n, NS, "and says it all again");
+assert_eq(alloc_used() - tw_used, 0, "without any memory");
+assert_eq(svara_stream_passed(&tw_b), vec_len(gb), "as long as before");
+
+# ================================================================
+test_group("3.15.1: what ends a stream, and what it refuses at once");
+# ================================================================
+ST_STOP_AT = 3;
+var ectx = svara_synthctx_new(male, SR);
+var est = svara_stream_new(sentence, male, ectx, F64_ONE);
+var egot = vec_new();
+SINK_CALLS = 0;
+var er = 1;
+while (er == 1) { er = svara_stream_next(est, &st_stop_sink, egot); }
+assert_eq(er, SVARA_ERR_STOPPED, "a sink that answers a negative number");
+assert_eq(SINK_CALLS, 3, "on its third call");
+assert_eq(svara_stream_next(est, &st_stop_sink, egot), SVARA_ERR_STOPPED, "stays the answer");
+assert_eq(SINK_CALLS, 3, "and it is not called again");
+assert_eq(st_diff(egot, part), 0, "it had what svara_sequence_stream gave it");
+ST_STOP_AT = 0;
+assert_eq(svara_synthctx_reset(ectx, male, SR), SVARA_ERR_NONE, "its context reset");
+assert_eq(svara_stream_begin(est, one, male, ectx, F64_ONE), SVARA_ERR_NONE, "and its storage begun again");
+var eone = vec_new();
+assert_eq(svara_stream_next(est, &st_sink, eone), 1, "it is a stream like any other");
+assert_eq(st_diff(eone, h1), 0, "bit for bit");
+# A hiss that lies above half the rate is refused when it is its turn, by the context.
+var hctx = svara_synthctx_new(male, f64_from(8000));
+var hseq = svara_sequence_new();
+svara_sequence_push(hseq, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 0.1, U));
+svara_sequence_push(hseq, svara_phoneme_event_new(SVARA_PH_FRIC_S, 0.1, U));
+var hst = svara_stream_new(hseq, male, hctx, F64_ONE);
+var hgot = vec_new();
+assert_eq(svara_stream_next(hst, &st_sink, hgot), 1, "at 8 kHz a vowel is made");
+assert_eq(svara_stream_next(hst, &st_sink, hgot), SVARA_ERR_ARTICULATION, "and an /s/ refused");
+assert_eq(svara_stream_next(hst, &st_sink, hgot), SVARA_ERR_ARTICULATION, "for good");
+assert_eq(SvStream_ended(hst), SVARA_ERR_ARTICULATION, "without asking the context again");
+# A null sink is refused and changes nothing.
+var zst = svara_stream_new(one, male, svara_synthctx_new(male, SR), F64_ONE);
+var zgot = vec_new();
+assert_eq(svara_stream_next(zst, 0, 0), SVARA_ERR_COMPUTATION, "a null sink is refused");
+assert_eq(svara_stream_next(zst, &st_sink, zgot), 1, "and the stream goes on with another");
+assert_eq(st_diff(zgot, h1), 0, "from where it was");
+assert_eq(svara_stream_new(bad_p, male, ectx, F64_ONE), SVARA_ERR_INVALID_PHONEME, "an invalid last phoneme");
+assert_eq(svara_stream_new(neg, male, ectx, F64_ONE), SVARA_ERR_INVALID_DURATION, "a negative duration");
+assert_eq(svara_stream_new(sentence, high, ectx, F64_ONE), SVARA_ERR_INVALID_PITCH, "too high a voice");
+assert_eq(svara_stream_new(sentence, male, ectx, 0), SVARA_ERR_INVALID_DURATION, "no speed");
+assert_eq(svara_stream_new(sentence, male, SVARA_ERR_COMPUTATION, F64_ONE), SVARA_ERR_COMPUTATION,
+  "and a context that was refused its memory");
+var nst0 = svara_stream_new(empty_seq, male, ectx, F64_ONE);
+assert_eq(svara_stream_next(nst0, &st_sink, zgot), 0, "a stream of no events is over at once");
+assert_eq(svara_stream_total(nst0), 0, "and no samples long");
 
 var rc = assert_summary();
 syscall(SYS_EXIT, rc);

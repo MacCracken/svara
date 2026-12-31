@@ -55,9 +55,11 @@ fn svara_rng_next_u32(self) {
 }
 
 # new(seed) -- PCG32 seeding (svara's exact sequence). Calls next_u32 twice.
+# SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_rng_new(seed) {
     var self = alloc(sizeof(SvRng));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     svara_rng_reseed(self, seed);
     return self;
 }

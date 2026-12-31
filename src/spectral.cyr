@@ -237,6 +237,8 @@ fn svara_spectrum_band_energy(self, lo_hz, hi_hz) {
 
 # estimate_formants -- up to max_formants peak frequencies, ascending.
 # Local maxima above 10% of the peak magnitude; keep the strongest N, sort by freq.
+# SVARA_ERR_COMPUTATION when any memory is refused, which through 3.15.0 ended the
+# process: 0 peaks would have been believed, but this answer has room for an error.
 #must_use
 fn svara_spectrum_estimate_formants(self, max_formants) {
     var held = svara_lock_acquire(&_sv_spec_pk_lock);
@@ -251,8 +253,7 @@ fn svara_spectrum_estimate_formants(self, max_formants) {
 fn svara_spectrum_estimate_formants_held(self, max_formants) {
     var mags = SvSpectrum_magnitudes(self);
     var len = vec_len(mags);
-    var result = vec_new();
-    if (len < 3) { return result; }
+    if (len < 3) { return svara_vec_empty(); }
 
     # peak magnitude across the spectrum
     var max_mag = 0;
@@ -266,7 +267,7 @@ fn svara_spectrum_estimate_formants_held(self, max_formants) {
 
     # collect local maxima into parallel freq/mag buffers
     var scratch = svara_spectral_peak_scratch(len);
-    if (scratch == 0) { svara_alloc_refused(); }
+    if (scratch == 0) { return SVARA_ERR_COMPUTATION; }
     var slots = svara_spectral_peak_slots(len) * 8;
     var pf = scratch;
     var pm = scratch + slots;
@@ -285,7 +286,7 @@ fn svara_spectrum_estimate_formants_held(self, max_formants) {
         }
         i = i + 1;
     }
-    if (pc == 0) { return result; }
+    if (pc == 0) { return svara_vec_empty(); }
 
     # magnitude descending, keep the top N, then frequency ascending: Rust's order
     svara_spectral_sort_pairs(pf, pm, tf, tm, pc, 0);
@@ -294,6 +295,8 @@ fn svara_spectrum_estimate_formants_held(self, max_formants) {
     if (keep < 0) { keep = 0; }
     svara_spectral_sort_pairs(pf, pm, tf, tm, keep, 1);
 
+    var result = vec_with_capacity(keep);
+    if (result == 0) { return SVARA_ERR_COMPUTATION; }
     var k = 0;
     while (k < keep) {
         vec_push(result, load64(pf + k * 8));
@@ -318,6 +321,7 @@ fn svara_spectral_analyze(samples, sample_rate) {
 # analyze_held -- the body of analyze, run under _sv_spec_fft_lock.
 #must_use
 fn svara_spectral_analyze_held(samples, sample_rate) {
+    if (svara_is_refused(samples) == 1) { return SVARA_ERR_COMPUTATION; }
     var len = vec_len(samples);
     if (len == 0) { return SVARA_ERR_COMPUTATION; }
 
@@ -365,7 +369,9 @@ fn svara_spectral_analyze_held(samples, sample_rate) {
     }
 
     var self = alloc(sizeof(SvSpectrum));
-    SvSpectrum_set_magnitudes(self, svara_vec_adopt(mags, num_bins, svara_vec_room_bytes(num_bins)));
+    var bins = svara_vec_adopt(mags, num_bins, svara_vec_room_bytes(num_bins));
+    if ((self == 0) | (svara_is_err(bins) == 1)) { return SVARA_ERR_COMPUTATION; }
+    SvSpectrum_set_magnitudes(self, bins);
     SvSpectrum_set_freq_resolution(self, f64_div(sample_rate, f64_from(fft_size)));
     SvSpectrum_set_sample_rate(self, sample_rate);
     return self;

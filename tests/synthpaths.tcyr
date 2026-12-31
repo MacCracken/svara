@@ -1173,9 +1173,12 @@ fn ref_vowel_390(phoneme, voice, sample_rate, n, room) {
 }
 
 # 3.9.0's svara_synthctx_voiced, with ADR-0015's retarget in its glide loop. Its tilt is set by
-# sp_prep, as svara_synthctx_synthesize's preamble sets it since 3.10.0.
+# sp_prep, as svara_synthctx_synthesize's preamble sets it since 3.10.0. A glide retargets
+# every `hold` samples, to the target of the middle of those it stands for: every sample
+# (1) through 3.15.0, every 64 since 3.15.1 (ADR-0019). With `again` 1 the bank is built
+# again at each step instead, as before 3.12.0, for what a click measures.
 #must_use
-fn ref_ctx_voiced_t(self, phoneme, voice, n, nasal) {
+fn ref_ctx_voiced_t(self, phoneme, voice, n, nasal, hold, again) {
     var buf = SvSynthCtx_buffer(self);
     var tract = SvSynthCtx_tract(self);
     var g = SvSynthCtx_glottal(self);
@@ -1211,9 +1214,14 @@ fn ref_ctx_voiced_t(self, phoneme, voice, n, nasal) {
     var cur = SvSynthCtx_vt_cur(self);
     var i = 0;
     while (i < n) {
-        if (is_diph == 1) {
-            svara_vowel_target_interpolate_into(target, endt, f64_div(f64_from(i), f64_from(n)), cur);
-            var e2 = svara_tract_retarget(tract, cur);   # ADR-0015
+        if ((is_diph == 1) & (i % hold == 0)) {
+            var held = hold;
+            if (n - i < held) { held = n - i; }
+            var mid = f64_add(f64_from(i), f64_mul(f64_from(held - 1), 0.5));
+            svara_vowel_target_interpolate_into(target, endt, f64_div(mid, f64_from(n)), cur);
+            var e2 = 0;
+            if (again == 1) { e2 = svara_tract_set_formants_from_target(tract, cur); }
+            else { e2 = svara_tract_retarget(tract, cur); }   # ADR-0015
             if (svara_is_err(e2) == 1) { return e2; }
         }
         if ((use_nasal == 1) & (i >= onset)) {
@@ -1362,10 +1370,12 @@ while (rqi < vec_len(rp_seqs)) {
 assert_eq(rp_bad, 0, "render_planned matches 3.9.0's with each event's tilt, bit for bit, on four sequences");
 
 # ================================================================
-test_group("3.12.0: the context voices vowels and glides with 3.9.0's code plus ADR-0015");
+test_group("3.12.0: the context voices vowels and glides with 3.9.0's code plus ADR-0015 and ADR-0019");
 # ================================================================
 # Two fresh contexts, one through svara_synthctx_voiced and one through the reference,
-# take every vowel and diphthong in turn, oral and then nasalized, at two lengths.
+# take every vowel and diphthong in turn, oral and then nasalized, at two lengths. In
+# 3.15.1 the reference's glide moved from every sample to every 64th: the ten renders of
+# the five diphthongs at each length, and no vowel's.
 var cv_bad = 0;
 var cv_n = 0;
 var cva = svara_synthctx_new(svara_voice_new_male(), sp_sr);
@@ -1386,7 +1396,7 @@ while (cvl < 2) {
                 var cba = sp_prep(cva, cv_voice, cvn, cvp);
                 var cbb = sp_prep(cvb, cv_voice, cvn, cvp);
                 var cea = svara_synthctx_voiced(cva, cvp, cv_voice, cvn, cvnas);
-                var ceb = ref_ctx_voiced_t(cvb, cvp, cv_voice, cvn, cvnas);
+                var ceb = ref_ctx_voiced_t(cvb, cvp, cv_voice, cvn, cvnas, 64, 0);
                 if (cea != ceb) { cv_bad = cv_bad + 1; }
                 cv_bad = cv_bad + sp_diff(cba, cbb, cvn);
                 cv_n = cv_n + 1;
@@ -1399,6 +1409,78 @@ while (cvl < 2) {
 }
 assert_eq(cv_bad, 0, "every vowel and diphthong, oral and nasalized, matches the reference bit for bit");
 assert_eq(cv_n > 100, 1, "control: over 100 context renders were compared");
+
+# ================================================================
+test_group("3.15.1: a glide in steps of 64 samples is a glide in steps of one (ADR-0019)");
+# ================================================================
+# What svara_synthctx_voiced renders for diphthong p, n samples at 48 kHz, on a new
+# context: with `hold` 0 svara's own, else the reference's.
+#must_use
+fn gl_render(p, voice, n, hold, again) {
+    var c = svara_synthctx_new(voice, 48000.0);
+    var b = sp_prep(c, voice, n, p);
+    var e = 0;
+    if (hold == 0) { e = svara_synthctx_voiced(c, p, voice, n, 0); }
+    else { e = ref_ctx_voiced_t(c, p, voice, n, 0, hold, again); }
+    if (svara_is_err(e) == 1) { return 0; }
+    return b;
+}
+# The energy of the n samples at b, less those at a when it is not 0. With `bend` 1 that
+# of their second difference, which is where a click shows: it is all of its corners.
+#must_use
+fn gl_energy(b, a, n, bend) {
+    var sum = 0;
+    var x1 = 0;
+    var x2 = 0;
+    var i = 0;
+    while (i < n) {
+        var x = load64(b + i * 8);
+        if (a != 0) { x = f64_sub(x, load64(a + i * 8)); }
+        var y = x;
+        if (bend == 1) { y = f64_add(f64_sub(x, f64_mul(2.0, x1)), x2); }
+        if (i > 1) { sum = f64_add(sum, f64_mul(y, y)); }
+        x2 = x1;
+        x1 = x;
+        i = i + 1;
+    }
+    return sum;
+}
+var gl_voices: i64[3];
+gl_voices[0] = svara_voice_new_male();
+gl_voices[1] = svara_voice_new_female();
+gl_voices[2] = svara_voice_new_child();
+var gl_far = 0;      # the largest energy of the difference from every sample's glide, over the sound's
+var gl_far_s = 0;    # the same at 50 ms, the shortest a fast speaker makes one
+var gl_rough = 0;    # the most that the second difference's energy moves, over what it was
+var gl_reset = 0;    # the least that a bank built again at each step gives it
+var gl_n = 0;
+var gl_p = SVARA_PH_DIPH_AI;
+while (gl_p <= SVARA_PH_DIPH_OU) {
+    var gl_v = 0;
+    while (gl_v < 3) {
+        var one = gl_render(gl_p, gl_voices[gl_v], 9600, 1, 0);
+        var now = gl_render(gl_p, gl_voices[gl_v], 9600, 0, 0);
+        var far = f64_div(gl_energy(now, one, 9600, 0), gl_energy(one, 0, 9600, 0));
+        if (f64_gt(far, gl_far) == 1) { gl_far = far; }
+        var bent = gl_energy(one, 0, 9600, 1);
+        var rough = f64_abs(f64_sub(f64_div(gl_energy(now, 0, 9600, 1), bent), 1.0));
+        if (f64_gt(rough, gl_rough) == 1) { gl_rough = rough; }
+        var broken = f64_div(gl_energy(gl_render(gl_p, gl_voices[gl_v], 9600, 64, 1), 0, 9600, 1), bent);
+        if ((gl_n == 0) | (f64_lt(broken, gl_reset) == 1)) { gl_reset = broken; }
+        one = gl_render(gl_p, gl_voices[gl_v], 2400, 1, 0);
+        far = f64_div(gl_energy(gl_render(gl_p, gl_voices[gl_v], 2400, 0, 0), one, 2400, 0),
+          gl_energy(one, 0, 2400, 0));
+        if (f64_gt(far, gl_far_s) == 1) { gl_far_s = far; }
+        gl_n = gl_n + 1;
+        gl_v = gl_v + 1;
+    }
+    gl_p = gl_p + 1;
+}
+assert_eq(gl_n, 15, "five diphthongs in three voices");
+assert_eq(f64_lt(gl_far, 0.0002), 1, "at 0.2 s it is within -37 dB of a glide worked out for every sample");
+assert_eq(f64_lt(gl_far_s, 0.0008), 1, "and at 50 ms within -31 dB");
+assert_eq(f64_lt(gl_rough, 0.005), 1, "nothing clicks: the second difference keeps its energy to half a percent");
+assert_eq(f64_gt(gl_reset, 1000.0), 1, "control: a bank built again at each step multiplies it by over 1,000");
 
 # ================================================================
 test_group("3.13.0: sequence_render voices a tone (ADR-0016)");

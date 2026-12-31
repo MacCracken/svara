@@ -277,7 +277,8 @@ var fr_rc = svara_tract_set_formants(fr_t, fr_vec(400, 8));
 var fr_va = alloc_used();
 fr_rc = fr_rc + svara_tract_set_vowel(fr_t, SVARA_VOWEL_A);
 assert_eq(fr_rc, 0, "control: eight formants and /a/ are accepted");
-assert_eq(alloc_used() - fr_va, 80, "a vowel after eight formants takes its target's 80 bytes alone");
+# Through 3.15.0 a vowel took the 80 bytes of its target, which is on the stack since.
+assert_eq(alloc_used() - fr_va, 0, "a vowel after eight formants takes no memory");
 assert_eq(fr_sound(fr_t, svara_formant_filter_new(svara_vowel_target_to_formants(rt_a), SR)), 0, "and is /a/");
 # Formants of the tract's own, in another order and moved up by one.
 fr_rc = svara_tract_set_formants(fr_t, fr_vec(400, 5));
@@ -312,6 +313,8 @@ fn fr_fallback(t) {
 }
 var fr_low = svara_tract_new(f64_from(7200));
 assert_eq(fr_fallback(fr_low), 1, "a tract at 7,200 Hz starts on 500 Hz, 100 Hz wide, at 1");
+assert_eq(svara_tract_record_room(fr_low), SVARA_ERR_NONE, "takes its slots before it needs them");
+assert_eq(fr_fallback(fr_low), 1, "and stands on the same formant");
 fr_rc = svara_tract_set_formants(fr_low, fr_vec(400, 5));
 assert_eq(fr_fallback(fr_low), 0, "control: five formants put it off that");
 fr_rc = fr_rc + svara_tract_restart(fr_low);

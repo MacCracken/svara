@@ -93,7 +93,8 @@ fn svara_tract_store_quality(self, q) {
 
 # new -- default neutral vowel (schwa), Full quality. Returns a tract pointer,
 # or a negative SVARA_ERR_* if even the fallback filter cannot be built (a
-# non-positive or non-finite sample_rate is the only way that happens).
+# non-positive or non-finite sample_rate is the only way that happens), and
+# SVARA_ERR_COMPUTATION when any of its memory is refused.
 # `0` reads as +0.0.
 #
 # Rust's `VocalTract::new` returns `Self` and ends the fallback with
@@ -112,18 +113,26 @@ fn svara_tract_new(sample_rate) {
     # svara_tract_restore correctly refused.
     var fvec = svara_vowel_target_to_formants(target);
     var filter = svara_formant_filter_new(fvec, sample_rate);
+    # A refused allocation is no reason for the fallback: with memory again it would
+    # build a tract of one formant that looked whole.
+    if (filter == SVARA_ERR_COMPUTATION) { return filter; }
     if (svara_is_err(filter) == 1) {
         # absolute fallback: single 500 Hz formant
         fvec = vec_new();
-        vec_push(fvec, svara_tract_fallback_formant_into(svara_formant_new(0, 0, 0)));
+        var only = svara_formant_new(0, 0, 0);
+        if ((fvec == 0) | (svara_is_err(only) == 1)) { return SVARA_ERR_COMPUTATION; }
+        vec_push(fvec, svara_tract_fallback_formant_into(only));
         filter = svara_formant_filter_new(fvec, sample_rate);
     }
     if (svara_is_err(filter) == 1) { return filter; }
 
     var self = alloc(sizeof(SvVocalTract));
+    if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvVocalTract_set_filter(self, filter);
     SvVocalTract_set_formants(self, fvec);
-    SvVocalTract_set_nasal_coupling(self, svara_smooth_new(0, sample_rate));
+    var coupling = svara_smooth_new(0, sample_rate);
+    if (svara_is_err(coupling) == 1) { return coupling; }
+    SvVocalTract_set_nasal_coupling(self, coupling);
     # Both biquads below are fixed-frequency, so each carries its own implied
     # minimum sample rate: naad rejects a centre frequency at or above nyquist
     # (validate_frequency), which makes the 250 Hz notch need > 500 Hz and the
@@ -140,7 +149,9 @@ fn svara_tract_new(sample_rate) {
     var sg_f = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_from(600), sg_q);
     if (naad_is_err(sg_f) == 1) { return svara_map_naad_error(sg_f); }
     SvVocalTract_set_subglottal_filter(self, sg_f);
-    SvVocalTract_set_gain(self, svara_smooth_new(F64_ONE, sample_rate));
+    var gain = svara_smooth_new(F64_ONE, sample_rate);
+    if (svara_is_err(gain) == 1) { return gain; }
+    SvVocalTract_set_gain(self, gain);
     SvVocalTract_set_sample_rate(self, sample_rate);
     SvVocalTract_set_nasal_place(self, SVARA_NASAL_NEUTRAL);
     SvVocalTract_set_formant_slots(self, 0);
@@ -228,17 +239,19 @@ struct SvVocalTractState {
 
 # save -- snapshot a VocalTract into its serializable form. The formant list is
 # copied into a fresh vec (save is not a hot path) so the state does not alias
-# the tract's own working vec.
+# the tract's own working vec. SVARA_ERR_COMPUTATION when any of it is refused.
 #must_use
 fn svara_tract_save(self) {
     var st = alloc(sizeof(SvVocalTractState));
     var src = SvVocalTract_formants(self);
-    var out = vec_new();
+    var out = vec_with_capacity(vec_len(src));
+    if ((st == 0) | (out == 0)) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < vec_len(src)) {
         var f = vec_get(src, i);
-        vec_push(out, svara_formant_new(SvFormant_frequency(f), SvFormant_bandwidth(f),
-            SvFormant_amplitude(f)));
+        var c = svara_formant_new(SvFormant_frequency(f), SvFormant_bandwidth(f), SvFormant_amplitude(f));
+        if (svara_is_err(c) == 1) { return c; }
+        vec_push(out, c);
         i = i + 1;
     }
     SvVocalTractState_set_formants(st, out);
@@ -267,7 +280,7 @@ fn svara_tract_save(self) {
 fn svara_tract_restore(st) {
     # Refuse what Rust's serde refuses: no document, a missing formant list, and a
     # quality or nasal place outside its enum.
-    if (st == 0) { return SVARA_ERR_COMPUTATION; }
+    if (svara_is_refused(st) == 1) { return SVARA_ERR_COMPUTATION; }
     if (svara_vec_all_set(SvVocalTractState_formants(st)) == 0) { return SVARA_ERR_COMPUTATION; }
     var q = SvVocalTractState_quality(st);
     if ((q < SVARA_QUALITY_FULL) | (q > SVARA_QUALITY_MINIMAL)) { return SVARA_ERR_COMPUTATION; }
@@ -346,6 +359,32 @@ fn svara_tract_record_formants(self, formants) {
     return SVARA_ERR_NONE;
 }
 
+# record_room -- move the tract's `formants` record to slots of its own, SVARA_MAX_FORMANTS
+# of them, unless it has them: what it needs before its length can change, taken once
+# for a tract. The record keeps what it says. SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION
+# when they are refused, with the record as it was.
+#must_use
+fn svara_tract_record_room(self) {
+    if (SvVocalTract_formant_slots(self) != 0) { return SVARA_ERR_NONE; }
+    var slots = alloc(SVARA_MAX_FORMANTS * sizeof(SvFormant));
+    var rec = vec_with_capacity(SVARA_MAX_FORMANTS);
+    if ((slots == 0) | (rec == 0)) { return SVARA_ERR_COMPUTATION; }
+    var old = SvVocalTract_formants(self);
+    var i = 0;
+    while (i < vec_len(old)) {
+        var src = vec_get(old, i);
+        var dst = slots + i * sizeof(SvFormant);
+        SvFormant_set_frequency(dst, SvFormant_frequency(src));
+        SvFormant_set_bandwidth(dst, SvFormant_bandwidth(src));
+        SvFormant_set_amplitude(dst, SvFormant_amplitude(src));
+        vec_push(rec, dst);
+        i = i + 1;
+    }
+    SvVocalTract_set_formant_slots(self, slots);
+    SvVocalTract_set_formants(self, rec);
+    return SVARA_ERR_NONE;
+}
+
 # record_sized -- the tract's `formants` vec made `n` long, n from 1 to
 # SVARA_MAX_FORMANTS, for the caller to write every formant of. The record that
 # svara_tract_new builds holds as many formants as it was built from. The first change of
@@ -354,16 +393,10 @@ fn svara_tract_record_formants(self, formants) {
 # the vec, or 0 when the memory is refused, with the record as it was.
 #must_use
 fn svara_tract_record_sized(self, n) {
+    if (vec_len(SvVocalTract_formants(self)) == n) { return SvVocalTract_formants(self); }
+    if (svara_is_err(svara_tract_record_room(self)) == 1) { return 0; }
     var rec = SvVocalTract_formants(self);
-    if (vec_len(rec) == n) { return rec; }
     var slots = SvVocalTract_formant_slots(self);
-    if (slots == 0) {
-        slots = alloc(SVARA_MAX_FORMANTS * sizeof(SvFormant));
-        rec = vec_with_capacity(SVARA_MAX_FORMANTS);
-        if ((slots == 0) | (rec == 0)) { return 0; }
-        SvVocalTract_set_formant_slots(self, slots);
-        SvVocalTract_set_formants(self, rec);
-    }
     vec_truncate(rec, n);
     while (vec_len(rec) < n) { vec_push(rec, slots + vec_len(rec) * sizeof(SvFormant)); }
     return rec;
@@ -428,7 +461,8 @@ fn svara_tract_retarget(self, target) {
 # svara_tract_set_formants_from_target returns: 0, or a neg error.
 #must_use
 fn svara_tract_set_vowel(self, vowel) {
-    return svara_tract_set_formants_from_target(self, svara_vowel_target_from_vowel(vowel));
+    var t[80];   # an SvVowelTarget
+    return svara_tract_set_formants_from_target(self, svara_vowel_target_from_vowel_into(vowel, &t));
 }
 
 # set_nasal_coupling -- velopharyngeal opening (smoothed), clamped [0,1].

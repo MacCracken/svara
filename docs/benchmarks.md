@@ -37,6 +37,30 @@ The batch-timed figures themselves did not move when the instrument changed,
 because they never depended on the per-call floor — which is exactly why a stale
 comment here was harmless in effect and still worth deleting.
 
+## 3.15.1 against 3.15.0 (x86_64, 2026-12-30)
+
+Same pins (cyrius 6.7.24, naad 2.3.6). A diphthong on a context works its formants' coefficients out
+every 64 samples and no longer for each
+([ADR-0019](adr/0019-a-glide-on-a-context-moves-every-64-samples.md)). A male voice at 48 kHz, the
+lowest of 180 runs in three rounds that alternated between the two versions, at a load near 4.4 on 16
+threads. Cycles and instructions are of 20 renders of 0.207 s, the lowest of five runs:
+
+| `svara_synthctx_synthesize` | samples | 3.15.0 | 3.15.1 | cycles | instructions |
+|---|---:|---:|---:|---:|---:|
+| /oʊ/ | 10,079 | 5.54 ms | 0.91 ms | 0.17x | 0.22x |
+| /eɪ/ | 9,936 | 5.76 ms | 0.90 ms | 0.16x | 0.21x |
+| /aɪ/ | 9,936 | 6.75 ms | 0.92 ms | 0.14x | 0.19x |
+| /ɪ/ | 6,623 | 0.54 ms | 0.54 ms | | |
+| /a/ | 9,936 | 0.81 ms | 0.81 ms | 1.03x | 1.00x |
+| /s/ | 3,984 | 0.10 ms | 0.11 ms | | |
+
+One sound at a time: a stream of 32 sounds, 87,616 samples or 1.8 s with four diphthongs among them,
+takes 16.3 ms, and its longest `svara_stream_next` 1.1 ms. `svara_stream_begin` for it, on a context
+that has its memory, takes 6 µs. The lowest of 120 runs, at a load of 12.8.
+
+Nothing else moved: the sweep's nine hot-path probes retire 1.0000 to 1.0001 of 3.15.0's
+instructions, a voice with its vibrato among them.
+
 ## 3.15.0 against 3.14.0 (x86_64, 2026-12-25)
 
 svara 3.15.0 with its own pins (cyrius 6.7.24, naad 2.3.6) against svara 3.14.0 with its own

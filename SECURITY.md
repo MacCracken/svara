@@ -16,7 +16,8 @@ The attack surface, and what is and is not mitigated, is
 
 | Version | Supported | Notes |
 |---|---|---|
-| **3.15.0** | ✅ Yes | current; needs cyrius 6.7.23 or later, with hisab 3.6.0, naad 2.3.6 and goonj 2.4.0. Its scratch no longer lies in memory that the caller takes back, below |
+| **3.15.1** | ✅ Yes | current; refused memory is an error and no longer the end of the process, below. Changes every voice with a vibrato, which now has the pitch it was asked for ([ADR-0018](docs/adr/0018-the-vibrato-moves-by-whole-periods.md)), and every diphthong on a context ([ADR-0019](docs/adr/0019-a-glide-on-a-context-moves-every-64-samples.md)). Needs what 3.15.0 needs |
+| 3.15.0 | ✅ Yes | needs cyrius 6.7.23 or later, with hisab 3.6.0, naad 2.3.6 and goonj 2.4.0. Its scratch no longer lies in memory that the caller takes back, below |
 | 3.14.0 | ✅ Yes | for a program that never takes back memory behind `alloc`, below; changes plosives and trills rendered through the context (the stream, pool, batch render and `svara_synthctx_synthesize`), which now match the free path's ([ADR-0017](docs/adr/0017-one-plosive-and-one-trill-for-both-paths.md)) |
 | 3.13.0 | ✅ Yes | changes toned events in `sequence_render`, the stream and the batch render, which now voice their tone; untoned output is unchanged ([ADR-0016](docs/adr/0016-honour-tone-in-every-sequence-render.md)) |
 | 3.12.0 | ✅ Yes | changes every `render_planned` output and every diphthong, which keep their formants as they move ([ADR-0015](docs/adr/0015-retarget-the-formant-bank-without-resetting-it.md)) |
@@ -36,6 +37,16 @@ The attack surface, and what is and is not mitigated, is
 > The previous version of this file said "1.x: Yes" and listed nothing else. That
 > was inherited from the Rust crate and was materially misleading by the time
 > 3.1.3 shipped.
+
+## Defect fixed in 3.15.1
+
+**A refused allocation ended the process.** Most of svara's small allocations were not
+looked at, and a refused one was written through: a fault at the null page, in a program
+that may have had a way to go on. In `svara_synthctx_new` 4 of 33 refusals gave a context
+that looked whole and faulted at its first vowel. Reaching it takes an exhausted heap or
+arena, not a crafted input. 3.15.1 answers `SVARA_ERR_COMPUTATION`
+([ADR-0020](docs/adr/0020-a-refused-allocation-is-an-error.md)), pinned by
+`tests/allocrefused.tcyr`. Look at the answer of every constructor.
 
 ## Defect fixed in 3.15.0
 

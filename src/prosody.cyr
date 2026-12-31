@@ -32,13 +32,29 @@ var SVARA_STRESS_UNSTRESSED = 2;
 struct SvF0Point { time: f64; value: f64; }
 
 # pt_new -- an f0 contour point: normalized time and f0 multiplier.
+# SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_pt_new(t, v) {
     var p = alloc(sizeof(SvF0Point));
+    if (p == 0) { return SVARA_ERR_COMPUTATION; }
     SvF0Point_set_time(p, t);
     SvF0Point_set_value(p, v);
     return p;
 }
+
+# add -- a new point at the end of `pts`, which it returns, or SVARA_ERR_COMPUTATION
+# when the point or its place is refused, or `pts` was: so a list of points can be
+# written one under the other and asked about once.
+#must_use
+fn svara_prosody_add(pts, t, v) {
+    if (svara_is_refused(pts) == 1) { return SVARA_ERR_COMPUTATION; }
+    var p = svara_pt_new(t, v);
+    if (svara_is_err(p) == 1) { return p; }
+    var e = svara_vec_append(pts, p);
+    if (svara_is_err(e) == 1) { return e; }
+    return pts;
+}
+
 # normalized time of a contour point.
 #must_use
 fn svara_pt_time(p) { return SvF0Point_time(p); }
@@ -149,6 +165,8 @@ fn svara_prosody_fill(pts, n, xs, ys) {
 fn svara_prosody_f0_at(self, t) { return svara_prosody_f0_at_internal(self, t); }
 
 # insert_f0_boost -- boost f0 around `position` (width), adding peak + boundary points.
+# SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION when a point is refused: the points that the
+# contour had are then boosted, and one of the new ones is missing.
 fn svara_prosody_insert_f0_boost(self, position, boost, width) {
     var pts = SvProsodyContour_f0_points(self);
     var start = f64_max(f64_sub(position, width), 0);
@@ -176,15 +194,16 @@ fn svara_prosody_insert_f0_boost(self, position, boost, width) {
     }
     if (has_nearby == 0) {
         var base = svara_prosody_f0_at_internal(self, position);
-        vec_push(pts, svara_pt_new(position, f64_mul(base, boost)));
+        if (svara_is_err(svara_prosody_add(pts, position, f64_mul(base, boost))) == 1) { return SVARA_ERR_COMPUTATION; }
         svara_prosody_sort_points(pts);
     }
 
     # ensure a boundary point at `start` (prepend by rebuilding)
     if (vec_len(pts) > 0) {
         if (f64_gt(svara_pt_time(vec_get(pts, 0)), start) == 1) {
-            var nv = vec_new();
-            vec_push(nv, svara_pt_new(start, svara_prosody_f0_at_internal(self, start)));
+            var nv = vec_with_capacity(vec_len(pts) + 2);   # and room for the one at `end`
+            nv = svara_prosody_add(nv, start, svara_prosody_f0_at_internal(self, start));
+            if (svara_is_err(nv) == 1) { return nv; }
             var k = 0;
             while (k < vec_len(pts)) { vec_push(nv, vec_get(pts, k)); k = k + 1; }
             SvProsodyContour_set_f0_points(self, nv);
@@ -195,41 +214,55 @@ fn svara_prosody_insert_f0_boost(self, position, boost, width) {
     var last = vec_len(pts) - 1;
     if (last >= 0) {
         if (f64_lt(svara_pt_time(vec_get(pts, last)), end) == 1) {
-            vec_push(pts, svara_pt_new(end, svara_prosody_f0_at_internal(self, end)));
+            if (svara_is_err(svara_prosody_add(pts, end, svara_prosody_f0_at_internal(self, end))) == 1) {
+                return SVARA_ERR_COMPUTATION;
+            }
         }
     }
+    return SVARA_ERR_NONE;
 }
 
 # apply_stress -- primary/secondary boost f0+dur+amp; unstressed slightly reduces.
+# SVARA_ERR_NONE, or what svara_prosody_insert_f0_boost refuses, with the two scales
+# left alone.
 fn svara_prosody_apply_stress(self, stress, position) {
     var pos = f64_clamp(position, 0, F64_ONE);
+    var e = SVARA_ERR_NONE;
     if (stress == SVARA_STRESS_PRIMARY) {
-        svara_prosody_insert_f0_boost(self, pos, 1.10, 0.15);
+        e = svara_prosody_insert_f0_boost(self, pos, 1.10, 0.15);
+        if (svara_is_err(e) == 1) { return e; }
         SvProsodyContour_set_duration_scale(self, f64_mul(SvProsodyContour_duration_scale(self), 1.15));
         SvProsodyContour_set_amplitude_scale(self, f64_mul(SvProsodyContour_amplitude_scale(self), 1.1));
     } elif (stress == SVARA_STRESS_SECONDARY) {
-        svara_prosody_insert_f0_boost(self, pos, 1.05, 0.10);
+        e = svara_prosody_insert_f0_boost(self, pos, 1.05, 0.10);
+        if (svara_is_err(e) == 1) { return e; }
         SvProsodyContour_set_duration_scale(self, f64_mul(SvProsodyContour_duration_scale(self), 1.05));
         SvProsodyContour_set_amplitude_scale(self, f64_mul(SvProsodyContour_amplitude_scale(self), 1.05));
     } else {
         SvProsodyContour_set_duration_scale(self, f64_mul(SvProsodyContour_duration_scale(self), 0.9));
         SvProsodyContour_set_amplitude_scale(self, f64_mul(SvProsodyContour_amplitude_scale(self), 0.95));
     }
+    return e;
 }
 
-# build a contour from a points vec + scales.
+# build a contour from a points vec + scales. SVARA_ERR_COMPUTATION when any of it is
+# refused, or the vec or one of its points was.
 #must_use
 fn svara_prosody_make(pts, dur, amp) {
     # Keep a copy of the points. Rust moves the vec in; keeping the caller's let a
     # second contour built from it, or the caller, see this one's stress edits.
+    if (svara_is_refused(pts) == 1) { return SVARA_ERR_COMPUTATION; }
     var own = vec_new();
     var i = 0;
     while (i < vec_len(pts)) {
         var p = vec_get(pts, i);
-        vec_push(own, svara_pt_new(svara_pt_time(p), svara_pt_value(p)));
+        if (svara_is_refused(p) == 1) { return SVARA_ERR_COMPUTATION; }
+        own = svara_prosody_add(own, svara_pt_time(p), svara_pt_value(p));
+        if (svara_is_err(own) == 1) { return own; }
         i = i + 1;
     }
     var c = alloc(sizeof(SvProsodyContour));
+    if ((own == 0) | (c == 0)) { return SVARA_ERR_COMPUTATION; }
     SvProsodyContour_set_f0_points(c, own);
     SvProsodyContour_set_duration_scale(c, dur);
     SvProsodyContour_set_amplitude_scale(c, amp);
@@ -239,9 +272,8 @@ fn svara_prosody_make(pts, dur, amp) {
 # flat -- constant f0, no scaling.
 #must_use
 fn svara_prosody_flat() {
-    var p = vec_new();
-    vec_push(p, svara_pt_new(0, F64_ONE));
-    vec_push(p, svara_pt_new(F64_ONE, F64_ONE));
+    var p = svara_prosody_add(vec_new(), 0, F64_ONE);
+    p = svara_prosody_add(p, F64_ONE, F64_ONE);
     return svara_prosody_make(p, F64_ONE, F64_ONE);
 }
 
@@ -249,39 +281,35 @@ fn svara_prosody_flat() {
 #must_use
 fn svara_prosody_from_pattern(pattern, base_f0) {
     if (pattern == SVARA_INTONATION_DECLARATIVE) {
-        var p = vec_new();
-        vec_push(p, svara_pt_new(0.0, 1.05));
-        vec_push(p, svara_pt_new(0.3, 1.02));
-        vec_push(p, svara_pt_new(0.6, 0.95));
-        vec_push(p, svara_pt_new(0.8, 0.88));
-        vec_push(p, svara_pt_new(1.0, 0.80));
+        var p = svara_prosody_add(vec_new(), 0.0, 1.05);
+        p = svara_prosody_add(p, 0.3, 1.02);
+        p = svara_prosody_add(p, 0.6, 0.95);
+        p = svara_prosody_add(p, 0.8, 0.88);
+        p = svara_prosody_add(p, 1.0, 0.80);
         return svara_prosody_make(p, 1.0, 1.0);
     }
     if (pattern == SVARA_INTONATION_INTERROGATIVE) {
-        var p = vec_new();
-        vec_push(p, svara_pt_new(0.0, 1.0));
-        vec_push(p, svara_pt_new(0.4, 0.98));
-        vec_push(p, svara_pt_new(0.6, 1.05));
-        vec_push(p, svara_pt_new(0.8, 1.15));
-        vec_push(p, svara_pt_new(1.0, 1.30));
+        var p = svara_prosody_add(vec_new(), 0.0, 1.0);
+        p = svara_prosody_add(p, 0.4, 0.98);
+        p = svara_prosody_add(p, 0.6, 1.05);
+        p = svara_prosody_add(p, 0.8, 1.15);
+        p = svara_prosody_add(p, 1.0, 1.30);
         return svara_prosody_make(p, 1.1, 1.0);
     }
     if (pattern == SVARA_INTONATION_CONTINUATION) {
-        var p = vec_new();
-        vec_push(p, svara_pt_new(0.0, 1.0));
-        vec_push(p, svara_pt_new(0.3, 1.08));
-        vec_push(p, svara_pt_new(0.5, 1.12));
-        vec_push(p, svara_pt_new(0.7, 1.06));
-        vec_push(p, svara_pt_new(1.0, 1.0));
+        var p = svara_prosody_add(vec_new(), 0.0, 1.0);
+        p = svara_prosody_add(p, 0.3, 1.08);
+        p = svara_prosody_add(p, 0.5, 1.12);
+        p = svara_prosody_add(p, 0.7, 1.06);
+        p = svara_prosody_add(p, 1.0, 1.0);
         return svara_prosody_make(p, 1.05, 1.0);
     }
     # EXCLAMATORY
-    var p = vec_new();
-    vec_push(p, svara_pt_new(0.0, 1.3));
-    vec_push(p, svara_pt_new(0.2, 1.25));
-    vec_push(p, svara_pt_new(0.5, 1.1));
-    vec_push(p, svara_pt_new(0.8, 0.9));
-    vec_push(p, svara_pt_new(1.0, 0.75));
+    var p = svara_prosody_add(vec_new(), 0.0, 1.3);
+    p = svara_prosody_add(p, 0.2, 1.25);
+    p = svara_prosody_add(p, 0.5, 1.1);
+    p = svara_prosody_add(p, 0.8, 0.9);
+    p = svara_prosody_add(p, 1.0, 0.75);
     return svara_prosody_make(p, 0.9, 1.2);
 }
 
@@ -296,7 +324,7 @@ fn svara_tone_to_contour(tone) {
     var n = svara_tone_points_into(t, &xs, &ys);
     var p = vec_new();
     var i = 0;
-    while (i < n) { vec_push(p, svara_pt_new(load64(&xs + i * 8), load64(&ys + i * 8))); i = i + 1; }
+    while (i < n) { p = svara_prosody_add(p, load64(&xs + i * 8), load64(&ys + i * 8)); i = i + 1; }
     var dur = 1.0;
     var amp = 1.0;
     if (t == SVARA_TONE_DIPPING) { dur = 1.15; amp = 0.9; }

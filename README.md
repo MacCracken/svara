@@ -85,7 +85,8 @@ For real-time use, `svara_synthctx_*` (a reusable tract + glottal + scratch buff
 `svara_pool_*` avoid the per-note allocation the free `svara_phoneme_synthesize` path pays;
 `svara_tract_synthesize_into` renders into a caller-owned buffer. A server streams a sequence with
 `svara_sequence_stream`, at any speed and until its sink says stop, and makes the context as new for
-the next request with `svara_synthctx_reset`
+the next request with `svara_synthctx_reset`. A game makes one sound for each `svara_stream_next`,
+between two frames, and the stream has taken all its memory beforehand
 ([integration guide](docs/development/integration-guide.md#real-time-streaming)).
 
 ## Building
@@ -116,7 +117,7 @@ carry them:
 ```toml
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.15.0"
+tag = "3.15.1"
 modules = ["dist/svara.cyr"]
 
 # svara's bundle references these; they resolve from the CONSUMER's manifest.

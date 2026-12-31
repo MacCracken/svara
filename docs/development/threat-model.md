@@ -76,14 +76,19 @@ NaN. The claim was written for the Rust and inherited without being re-tested.
   6,179, and every one decoded with no hang or fault (ADR-0009, Upstream).
 - Objects copy what they keep from a caller (3.6.3), so a later write by the
   caller cannot reach them.
-- Where a refused allocation would have produced a plausible answer, the process
-  ends instead (`svara_alloc_refused`, 3.6.3). Under fault injection, 2,056 refused
-  allocations on the release tree gave no silent wrong answer and no hang, and every
-  fault was at the null page.
+- A refused allocation is `SVARA_ERR_COMPUTATION`, from every constructor and every
+  render (3.15.1, [ADR-0020](../adr/0020-a-refused-allocation-is-an-error.md)). Through
+  3.15.0 most ended the process at the null page, and 4 of the 33 requests of
+  `svara_synthctx_new` gave a context that looked whole. `tests/allocrefused.tcyr` refuses
+  10,028 requests and gets 10,028 errors. A caller that does not look at the answer still
+  faults.
+- Where a refused allocation would have produced a plausible number, the process
+  ends instead (`svara_alloc_refused`, 3.6.3): the measures of a spectrum and
+  `svara_prosody_f0_at`.
 - A dependency constructor's error code is checked before it becomes a handle.
   From naad 2.3.4, a refused allocation inside `noise_new` or `modulation_lfo_new`
   returns -6 instead of stopping inside naad. Kept unchecked, as 3.6.3 did, that
-  handle faulted at `0xfffffffffffffffa`, away from the null page. 3.6.4 reports
+  handle faulted at `0xfffffffffffffffa`. 3.6.4 reports
   it, and `tests/allocrefused.tcyr` refuses each of those allocations to pin it.
 - Renders that share no object can run on threads at once (3.6.5). Through 3.6.4
   module-level scratch was shared, and 2 to 7 of 4,000 concurrent renders came back

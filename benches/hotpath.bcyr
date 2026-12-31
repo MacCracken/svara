@@ -43,6 +43,7 @@ var _tract_r = 0;
 var _tract_m = 0;
 var _female = 0;
 var _seq10 = 0;
+var _ctx = 0;
 
 # --- block / full-render paths (allocate) ---
 fn b_formant_block() { svara_formant_filter_process_block(_formant, _blk_in, _blk_out, 1024); return 0; }
@@ -64,6 +65,8 @@ fn b_ph_vowel() { return svara_phoneme_synthesize(SVARA_PH_VOWEL_A, _voice, _sr,
 fn b_ph_fric() { return svara_phoneme_synthesize(SVARA_PH_FRIC_S, _voice, _sr, _dur); }
 # b ph diph — helper used by hotpath.bcyr.
 fn b_ph_diph() { return svara_phoneme_synthesize(SVARA_PH_DIPH_AI, _voice, _sr, _dur); }
+# b ctx diph — the same diphthong on a warmed context, as a stream renders it (3.15.1).
+fn b_ctx_diph() { return svara_synthctx_synthesize(_ctx, SVARA_PH_DIPH_AI, _voice, _dur, 0); }
 # b seq — helper used by hotpath.bcyr.
 fn b_seq() { return svara_sequence_render(_seq, _voice, _sr); }
 # b seq planned — helper used by hotpath.bcyr.
@@ -128,6 +131,8 @@ fn main() {
     svara_tract_set_quality(_tract_m, SVARA_QUALITY_MINIMAL);
     if ((svara_is_err(er) == 1) | (svara_is_err(em) == 1)) { return 1; }
     _female = svara_voice_new_female();
+    _ctx = svara_synthctx_new(_voice, _sr);
+    if (svara_is_err(_ctx) == 1) { return 1; }
 
     _blk_in = alloc(1024 * 8);
     _blk_out = alloc(1024 * 8);
@@ -174,6 +179,7 @@ fn main() {
     bench("phoneme synth /a/ (vowel)", &b_ph_vowel, 200);
     bench("phoneme synth /s/ (fricative)", &b_ph_fric, 200);
     bench("phoneme synth /ai/ (diphthong)", &b_ph_diph, 200);
+    bench("context synth /ai/ (diphthong)", &b_ctx_diph, 200);
     bench("phoneme synth /a/ female, 0.1 s", &b_ph_vowel_female, 200);
 
     # sequence render (3 phonemes, crossfaded)

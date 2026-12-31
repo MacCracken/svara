@@ -1,0 +1,331 @@
+# pitch.tcyr -- the f0 of what svara voices, from one period to the next (ADR-0018).
+#
+# The other suites hold saved states, lengths and bits, and none looked at the pitch. So
+# through 3.15.0 nobody saw that a vibrato stood still, 4 % below the f0 that was asked
+# for (filed by kiran, 2026-12-30). Here the pitch is measured three ways:
+# 1. against the Rust. Its two backends disagree: the shipped one, on naad's LFO, is what
+#    svara ported, and the other keeps a phase of its own and does what the comment on
+#    both says. The table is that other one's, printed by the compiled oracle;
+# 2. against the law, f0 * (1 + depth * sin(2 pi rate t)), at every period start;
+# 3. in the sound, with nothing read from the source: how far each period of a rendered
+#    vowel is from the next, by its waveform.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/hashmap.cyr"
+include "lib/bayan.cyr"
+include "src/error.cyr"
+include "src/rng.cyr"
+include "src/smooth.cyr"
+include "src/lod.cyr"
+include "src/formant.cyr"
+include "src/glottal.cyr"
+include "src/tract.cyr"
+include "src/voice.cyr"
+include "src/phoneme.cyr"
+include "src/prosody.cyr"
+include "src/trajectory.cyr"
+include "src/sequence.cyr"
+include "tests/approx.cyr"
+
+alloc_init();
+var SR: f64 = 48000.0;
+
+# A source at `f0` with this vibrato, and neither jitter nor shimmer.
+#must_use
+fn pt_source(f0, rate, depth) {
+    var g = svara_glottal_new(f0, SR);
+    svara_glottal_set_jitter(g, 0);
+    svara_glottal_set_shimmer(g, 0);
+    svara_glottal_set_vibrato(g, rate, depth);
+    return g;
+}
+
+# Run `g` to its next period start. Returns the samples that took.
+fn pt_next_period(g) {
+    var n = 0;
+    while (1 == 1) {
+        var before = SvGlottalSource_phase(g);
+        var s = svara_glottal_next_sample(g);
+        n = n + 1;
+        if (f64_lt(SvGlottalSource_phase(g), before) == 1) { return n; }
+    }
+    return n;
+}
+
+# ================================================================
+test_group("a vibrato as the Rust's own-phase backend makes it");
+# `git show 3.6.5:rust-old/src/glottal.rs`, built with --no-default-features --features
+# std, at 48 kHz without jitter or shimmer: the sample at which period k starts, and its
+# f0. svara's phase follows the periods' exact lengths and the Rust's the whole samples,
+# so a start may be one sample off. f0 moves by at most 0.0084 Hz in a sample here.
+var pt_bad_start = 0;
+var pt_bad_f0 = 0;
+var pt_rows = 0;
+# One row: run the source at `st` (its source, the periods and the samples so far) on to
+# period k, and compare.
+fn pt_row(st, k, start, f0) {
+    var g = load64(st);
+    while (load64(st + 8) < k) {
+        store64(st + 16, load64(st + 16) + pt_next_period(g));
+        store64(st + 8, load64(st + 8) + 1);
+    }
+    var off = load64(st + 16) - start;
+    if ((off < 0 - 1) | (off > 1)) { pt_bad_start = pt_bad_start + 1; }
+    if (approx(f64_div(SR, svara_glottal_period_samples(g)), f0, 0.02) == 0) { pt_bad_f0 = pt_bad_f0 + 1; }
+    pt_rows = pt_rows + 1;
+    return 0;
+}
+var pt_st: i64[3];
+pt_st[0] = pt_source(132.0, 5.0, 0.04);
+pt_row(&pt_st, 1, 364, 133.242676);
+pt_row(&pt_st, 5, 1788, 136.860718);
+pt_row(&pt_st, 10, 3540, 135.879807);
+pt_row(&pt_st, 20, 7205, 126.720024);
+pt_row(&pt_st, 33, 11949, 137.277039);
+pt_row(&pt_st, 50, 18164, 128.688736);
+pt_row(&pt_st, 66, 23880, 132.412766);
+pt_row(&pt_st, 100, 36308, 126.828018);
+pt_st[0] = pt_source(220.0, 5.5, 0.05);
+pt_st[1] = 0;
+pt_st[2] = 0;
+pt_row(&pt_st, 1, 219, 221.719360);
+pt_row(&pt_st, 5, 1075, 227.682922);
+pt_row(&pt_st, 10, 2121, 230.989105);
+pt_row(&pt_st, 20, 4226, 221.095490);
+pt_row(&pt_st, 33, 7156, 210.043610);
+pt_row(&pt_st, 50, 10849, 230.989548);
+pt_row(&pt_st, 66, 14282, 211.682724);
+pt_row(&pt_st, 100, 21681, 221.083221);
+pt_st[0] = pt_source(300.0, 6.0, 0.03);
+pt_st[1] = 0;
+pt_st[2] = 0;
+pt_row(&pt_st, 1, 160, 301.120972);
+pt_row(&pt_st, 5, 795, 305.255737);
+pt_row(&pt_st, 10, 1577, 308.505585);
+pt_row(&pt_st, 20, 3134, 305.666260);
+pt_row(&pt_st, 33, 5218, 292.649780);
+pt_row(&pt_st, 50, 8000, 299.990173);
+pt_row(&pt_st, 66, 10510, 308.291595);
+pt_row(&pt_st, 100, 16000, 299.987396);
+assert_eq(pt_rows, 24, "three vibratos, eight periods of each");
+assert_eq(pt_bad_start, 0, "each period starts at the oracle's sample, to one");
+assert_eq(pt_bad_f0, 0, "with the oracle's f0, to 0.02 Hz");
+
+# ================================================================
+# Period starts of a source over `periods` periods whose f0 is not `f0` times
+# 1 + depth * sin(2 pi rate t), t being the exact time the periods before it took, or at
+# which the LFO's phase is not one turn's.
+#must_use
+fn pt_law_misses(f0, rate, depth, periods) {
+    var g = pt_source(f0, rate, depth);
+    var t = 0;
+    var bad = 0;
+    var k = 0;
+    while (k < periods) {
+        t = f64_add(t, f64_div(svara_glottal_period_samples(g), SR));
+        var n = pt_next_period(g);
+        var want = f64_mul(f0, f64_add(1.0, f64_mul(depth, f64_sin(f64_mul(F64_TAU, f64_mul(rate, t))))));
+        var got = f64_div(SR, svara_glottal_period_samples(g));
+        if (approx(f64_div(got, want), 1.0, 0.000000001) == 0) { bad = bad + 1; }
+        var turn = Lfo_phase(SvGlottalSource_vibrato_lfo(g));
+        if ((f64_ge(turn, 0) == 0) | (f64_le(turn, 1.0) == 0)) { bad = bad + 1; }
+        k = k + 1;
+    }
+    return bad;
+}
+test_group("every period keeps f0 * (1 + depth * sin(2 pi rate t))");
+assert_eq(pt_law_misses(132.0, 5.0, 0.04, 600), 0, "a man's, over 600 periods");
+assert_eq(pt_law_misses(220.0, 5.5, 0.05, 1000), 0, "a woman's, over 1,000");
+assert_eq(pt_law_misses(300.0, 6.0, 0.03, 1200), 0, "a child's, over 1,200");
+assert_eq(pt_law_misses(80.0, 7.0, 0.5, 400), 0, "the deepest there is");
+assert_eq(pt_law_misses(30.0, 333.0, 0.1, 200), 0, "one of eleven turns a period: whole turns are dropped");
+assert_eq(pt_law_misses(120.0, 0, 0.04, 200), 0, "none at a rate of 0");
+assert_eq(pt_law_misses(120.0, 5.0, 0, 200), 0, "and none at a depth of 0");
+var pt_ph = SvGlottalSource_vibrato_lfo(pt_source(30.0, 333.0, 0.1));
+assert_eq(approx(Lfo_depth(pt_ph), 1.0, SV_EPSILON), 1, "the LFO keeps its depth of 1, so the depth counts once");
+
+# ================================================================
+# In the sound. First it is smoothed to its fundamental, or the first formant's ringing
+# would pass for the voice: the mean over half a period of `f0`, twice, which leaves
+# nothing of the even harmonics and a twentieth of the third. `n` samples at buf, into a
+# new buffer of as many.
+#must_use
+fn pt_smooth(buf, n, f0) {
+    var half = f64_to(f64_div(SR, f64_mul(f0, 2.0)));
+    var a = alloc(n * 8);
+    var pass = 0;
+    while (pass < 2) {
+        var src = buf;
+        if (pass == 1) { src = a; a = alloc(n * 8); }
+        var sum = 0;
+        var i = 0;
+        while (i < n) {
+            sum = f64_add(sum, load64(src + i * 8));
+            if (i >= half) { sum = f64_sub(sum, load64(src + (i - half) * 8)); }
+            store64(a + i * 8, sum);
+            i = i + 1;
+        }
+        pass = pass + 1;
+    }
+    return a;
+}
+
+# The next period's start, in samples after t: the lag from 0.75 to 1.3 of a period of
+# `f0` at which the period at t is most like what follows it (normalized cross-correlation
+# over one period, then a parabola through the best lag and its two neighbours).
+#must_use
+fn pt_lag(buf, t, f0) {
+    var T = f64_div(SR, f0);
+    var w = f64_to(T);
+    var lo = f64_to(f64_mul(T, 0.75));
+    var hi = f64_to(f64_mul(T, 1.3));
+    var c: f64[256];
+    var L = lo;
+    while (L <= hi) {
+        var xy = 0;
+        var yy = 0;
+        var i = 0;
+        while (i < w) {
+            var y = load64(buf + (t + L + i) * 8);
+            xy = f64_add(xy, f64_mul(load64(buf + (t + i) * 8), y));
+            yy = f64_add(yy, f64_mul(y, y));
+            i = i + 1;
+        }
+        c[L - lo] = f64_div(xy, f64_sqrt(yy));   # the period at t is the same for each lag
+        L = L + 1;
+    }
+    var best = 0;
+    L = lo + 1;
+    while (L < hi) {
+        if ((f64_ge(c[L - lo], c[L - 1 - lo]) == 1) & (f64_ge(c[L - lo], c[L + 1 - lo]) == 1)) {
+            if (best == 0) { best = L; } elif (f64_gt(c[L - lo], c[best - lo]) == 1) { best = L; }
+        }
+        L = L + 1;
+    }
+    if (best == 0) { return T; }
+    var a: f64 = c[best - 1 - lo];
+    var b: f64 = c[best - lo];
+    var d: f64 = c[best + 1 - lo];
+    return f64_add(f64_from(best), f64_div(f64_mul(0.5, f64_sub(a, d)), f64_add(f64_sub(a, f64_mul(2.0, b)), d)));
+}
+
+# What the pitch of a sound does: its n samples at `sound`, looked at from `from` for `secs`
+# seconds, a whole number of turns of `rate`. Writes to out: the mean f0; how deep it
+# swings at that rate, over the mean; and the root mean square of what is left of it,
+# over the mean. Returns the periods seen.
+#must_use
+fn pt_measure(sound, n, f0, rate, from, secs, out) {
+    var buf = pt_smooth(sound, n, f0);
+    var t = from;
+    var end = from + f64_to(f64_mul(secs, SR));
+    var many = 0;
+    var mean = 0;
+    var re = 0;
+    var im = 0;
+    var rest = 0;
+    var at = vec_new();
+    var hz = vec_new();
+    while ((t < end) & (t + f64_to(f64_div(f64_mul(SR, 2.4), f0)) < n)) {
+        var lag = pt_lag(buf, t, f0);
+        vec_push(at, f64_add(f64_from(t), f64_mul(lag, 0.5)));
+        vec_push(hz, f64_div(SR, lag));
+        t = t + f64_to(f64_add(lag, 0.5));
+    }
+    many = vec_len(at);
+    # Each period counts for as long as it lasts.
+    var all = 0;
+    var i = 0;
+    while (i < many) {
+        all = f64_add(all, f64_div(1.0, vec_get(hz, i)));
+        mean = f64_add(mean, 1.0);
+        i = i + 1;
+    }
+    mean = f64_div(mean, all);
+    i = 0;
+    while (i < many) {
+        var dt = f64_div(1.0, vec_get(hz, i));
+        var w = f64_mul(F64_TAU, f64_mul(rate, f64_div(vec_get(at, i), SR)));
+        var y = f64_mul(f64_sub(vec_get(hz, i), mean), dt);
+        re = f64_add(re, f64_mul(y, f64_cos(w)));
+        im = f64_add(im, f64_mul(y, f64_sin(w)));
+        i = i + 1;
+    }
+    re = f64_div(f64_mul(re, 2.0), all);
+    im = f64_div(f64_mul(im, 2.0), all);
+    i = 0;
+    while (i < many) {
+        var w2 = f64_mul(F64_TAU, f64_mul(rate, f64_div(vec_get(at, i), SR)));
+        var fit = f64_add(f64_mul(re, f64_cos(w2)), f64_mul(im, f64_sin(w2)));
+        var left = f64_sub(f64_sub(vec_get(hz, i), mean), fit);
+        rest = f64_add(rest, f64_mul(f64_mul(left, left), f64_div(1.0, vec_get(hz, i))));
+        i = i + 1;
+    }
+    store64(out, mean);
+    store64(out + 8, f64_div(pt_hypot(re, im), mean));
+    store64(out + 16, f64_div(f64_sqrt(f64_div(rest, all)), mean));
+    return many;
+}
+# The length of (a, b).
+#must_use
+fn pt_hypot(a, b) { return f64_sqrt(f64_add(f64_mul(a, a), f64_mul(b, b))); }
+
+# What pt_say measured, in pt_measure's order.
+var pt_got: f64[3];
+# A sink that keeps every sample in the vec `user`.
+fn pt_keep(user, samples, count) {
+    var i = 0;
+    while (i < count) { vec_push(user, load64(samples + i * 8)); i = i + 1; }
+    return 0;
+}
+# What the pitch of `voice` saying /a/ under primary stress for two seconds does. `way`:
+# 0 alone, on objects of its own; 1 in a stream, on a context; 2 by a planned trajectory.
+# Returns the periods seen.
+#must_use
+fn pt_say(voice, way) {
+    var f0 = f64_mul(SvVoiceProfile_base_f0(voice), 1.1);
+    var seq = svara_sequence_new();
+    svara_sequence_push(seq, svara_phoneme_event_new(SVARA_PH_VOWEL_A, 2.0, SVARA_STRESS_PRIMARY));
+    var out = vec_new();
+    if (way == 0) { out = svara_sequence_render(seq, voice, SR); }
+    if (way == 1) {
+        var n = svara_sequence_stream(seq, voice, svara_synthctx_new(voice, SR), 1.0, &pt_keep, out);
+    }
+    if (way == 2) { out = svara_sequence_render_planned(seq, voice, SR); }
+    # Two seconds hold 10, 11 and 12 turns of the three voices' vibratos.
+    return pt_measure(load64(out), vec_len(out), f0, SvVoiceProfile_vibrato_rate(voice), 2400, 2.0, &pt_got);
+}
+
+test_group("a long vowel's f0 moves by the depth, at the rate, around the f0 asked for");
+var pt_names: i64[3];
+pt_names[0] = "a man's voice"; pt_names[1] = "a woman's voice"; pt_names[2] = "a child's voice";
+var pt_v = 0;
+while (pt_v < 3) {
+    var pt_way = 0;
+    while (pt_way < 3) {
+        var who = svara_voice_new_male();
+        if (pt_v == 1) { who = svara_voice_new_female(); }
+        if (pt_v == 2) { who = svara_voice_new_child(); }
+        var many = pt_say(who, pt_way);
+        # The Rust's jitter only ever makes a period longer, by half of it on average
+        # (src/rng.cyr), so a voice stays that much below its f0: 0.4 to 0.6 %.
+        var asked = f64_div(f64_mul(SvVoiceProfile_base_f0(who), 1.1),
+          f64_add(1.0, f64_mul(SvVoiceProfile_jitter(who), 0.5)));
+        var depth = SvVoiceProfile_vibrato_depth(who);
+        assert_eq(many > 240, 1, pt_names[pt_v]);
+        assert_eq(approx(f64_div(pt_got[0], asked), 1.0, 0.002), 1, "its mean is the f0 asked for, to 0.2 %");
+        assert_eq(approx(f64_div(pt_got[1], depth), 1.0, 0.1), 1, "it swings by the depth, to a tenth of it");
+        assert_eq(f64_lt(pt_got[2], 0.006), 1, "and what is left is the jitter");
+        pt_way = pt_way + 1;
+    }
+    pt_v = pt_v + 1;
+}
+test_group("control: without a vibrato the f0 stands still, where it was asked for");
+var pt_still = svara_voice_with_vibrato_rate(svara_voice_new_male(), 0);
+var pt_seen = pt_say(svara_voice_with_jitter(pt_still, 0), 0);
+assert_eq(approx(pt_got[0], 132.0, 0.05), 1, "132 Hz");
+assert_eq(pt_seen, 264, "264 periods in two seconds");
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

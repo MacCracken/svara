@@ -55,7 +55,7 @@ tag: 2.5.9 and 2.5.10 also pin 6.7.9, but 6.7.9 bundles 2.5.8. 6.7.24 bundles 2.
 
 **Measure the consumer floor at each bump.** It is not the pin. Build a from-scratch
 consumer of `dist/svara.cyr` on older toolchains and record the first that works.
-It is **cyrius 6.7.23** as of 3.15.0, and hisab 3.6.0 sets it: on 6.7.22 its `f32`
+It is **cyrius 6.7.23** since 3.15.0, and hisab 3.6.0 sets it: on 6.7.22 its `f32`
 return types do not compile. On 6.7.23 the consumer builds and runs. It was 6.7.2 from
 3.6.4 to 3.14.0.
 

@@ -5,6 +5,120 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.15.1] - 2026-12-30 — the pitch that was asked for, and one sound at a time
+
+Three findings of kiran's, a game engine that lets its figures speak with svara. **The sound
+changes**, on purpose, in two places: every voice with a vibrato, which is every preset, and every
+diphthong on a context. The new functions add to the API, and nothing in it is renamed or takes
+other arguments. The pins and the consumer floor (cyrius 6.7.23) are 3.15.0's.
+**1,761 assertions / 30 suites.**
+
+### Breaking — what a program will hear
+
+- **Every voice is 3 to 5 % higher, and quivers.** That is where it was asked to be: 3.15.0 spoke a
+  whole vibrato's depth below its f0 and stood still there. A voice that you lowered or raised by ear
+  has to be set again. For 3.15.0's steady voice at the right pitch, give the profile a vibrato rate
+  of 0; its samples are then 3.15.0's, bit for bit, but for diphthongs on a context.
+- **Levels move with the pitch**, as harmonics move against the formants. In half a second of the
+  default voices a man's /a/ gains 2.1 dB, /u/ 8.4 and /i/ loses 7.7, and a woman's /a/ gains 9.3.
+- **What answered nothing now answers a code.** `svara_sequence_push`, `svara_batch_push`,
+  `svara_batch_extend` and `svara_prosody_apply_stress` return `SVARA_ERR_NONE` or
+  `SVARA_ERR_COMPUTATION`. Ignoring it compiles as before.
+- **A constructor can answer `SVARA_ERR_COMPUTATION`** where it used to end the process, the voice
+  presets too. Ask `svara_is_err`, or let the next call ask: it hands the error on.
+
+### Fixed
+
+- **The vibrato stood still, 3 to 5 % below the voice**
+  ([ADR-0018](docs/adr/0018-the-vibrato-moves-by-whole-periods.md)). Its LFO moved on by one sample for
+  each period of the voice, 0.014 turns a second for 5; an LFO from -1 to 1 was read as one from 0 to 1;
+  and the depth counted twice. The Rust's shipped backend does the same, and its other one does it
+  right, so the repair is held to that one's figures. In the sound, two seconds of /a/ under primary
+  stress:
+
+  | Voice | asked for | 3.15.0 | 3.15.1 | swing 3.15.0 | swing 3.15.1 | set |
+  |---|---:|---:|---:|---:|---:|---:|
+  | male | 132 Hz | 126.1 | 131.3 | 0.06 % | 3.9 % | 4 % |
+  | female | 242 Hz | 229.2 | 241.1 | 0.03 % | 5.0 % | 5 % |
+  | child | 330 Hz | 318.4 | 328.3 | 0.03 % | 2.8 % | 3 % |
+
+  What is left below the f0, half a percent, is the jitter, which in the Rust only ever makes a
+  period longer.
+- **A refused allocation is an error, and no longer the end of the process**
+  ([ADR-0020](docs/adr/0020-a-refused-allocation-is-an-error.md), in place of ADR-0009's PH-3), in
+  every constructor and every render. `svara_synthctx_new` on 3.15.0, with each of its 33 requests
+  refused in turn: 21 faults, 8 errors, and 4 contexts that looked whole and faulted at their first
+  vowel. Now 30 requests and 30 errors. The measures of a spectrum and `svara_prosody_f0_at` still end
+  the process, as they answer a number that would be believed.
+  - A synthesis that is refused memory answers `SVARA_ERR_COMPUTATION`, where some answered
+    `SVARA_ERR_ARTICULATION`. That one now always means the voice or the rate.
+- `svara_tract_set_vowel` keeps no memory; it kept 80 bytes a call.
+
+### Added
+
+- **A stream that makes one sound and comes back.** `svara_sequence_stream` returns when the whole
+  sentence is made, and a game has 16 ms for a frame.
+  - **`svara_stream_new(seq, voice, ctx, speed)`** refuses at once what any event would be refused
+    for, and takes all the memory that the stream will need.
+  - **`svara_stream_next(stream, sink, user)`** makes one sound and passes on what is finished, in at
+    most one call of the sink. 1, then 0 when there is none left, or what ended it, again and again:
+    `SVARA_ERR_STOPPED` when the sink answered a negative number. It allocates nothing.
+  - `svara_stream_begin(stream, seq, voice, ctx, speed)` does it in `sizeof(SvStream)` bytes of your
+    own, which can serve one stream after the other.
+  - `svara_stream_total`, `svara_stream_passed` and `svara_stream_block`: how many samples it gives,
+    how many it has given, and how many one call of the sink has at the most.
+  - `svara_sequence_stream` and `svara_sequence_render_into` are loops around it, with the same samples
+    to the last bit.
+- **`svara_synthctx_prepare(ctx, phoneme, voice, n, tone)`** takes the memory that rendering up to `n`
+  samples of a phoneme will need, so that rendering it allocates nothing.
+- `svara_is_refused(p)`, 1 for 0 and for an error: what to ask of anything that was to be an object.
+- Behind these: `svara_vec_empty`, `svara_vec_append`, `svara_err_articulation`,
+  `svara_glottal_vibrato_step`, `svara_glottal_tone_room`, `svara_tract_record_room`,
+  `svara_synthctx_glide_hold`, `svara_prosody_add`, `svara_trajectory_empty`,
+  `svara_trajectory_keypoint`, `svara_stream_room`.
+
+### Performance
+
+- **A diphthong on a context takes a sixth of the time**
+  ([ADR-0019](docs/adr/0019-a-glide-on-a-context-moves-every-64-samples.md)): its formants' coefficients
+  are worked out every 64 samples, as the free path's are, and not for each. A male voice at 48 kHz,
+  x86_64, the lowest of 180 runs in three rounds that alternated between the two versions, at a load
+  near 4.4 on 16 threads:
+
+  | Sound | samples | 3.15.0 | 3.15.1 |
+  |---|---:|---:|---:|
+  | /oʊ/ | 10,079 | 5.54 ms | 0.91 ms |
+  | /eɪ/ | 9,936 | 5.76 ms | 0.90 ms |
+  | /aɪ/ | 9,936 | 6.75 ms | 0.92 ms |
+  | /a/, for scale | 9,936 | 0.81 ms | 0.81 ms |
+
+  Against a glide worked out for every sample it differs by -38 dB at the most at 0.2 s, and by -32 dB
+  at 50 ms. Nothing clicks: the energy of the second difference moves by 0.3 % at the most.
+- Thirty-two sounds, 1.8 s of speech at 48 kHz, take 16.3 ms in a stream, and the longest single
+  `svara_stream_next` 1.1 ms (the lowest of 120 runs, at a load of 12.8 on 16 threads).
+
+### Tests
+
+- **`tests/pitch.tcyr`** (49, new): the f0 from one period to the next, which no suite looked at.
+  Against the Rust's figures, against the law, and measured in the sound of every render path.
+- **`tests/stream.tcyr`** (131, was 84): what lies between two calls of a stream, two streams at once,
+  storage and a context used again, and what ends one.
+- **`tests/allocrefused.tcyr`** (55, was 39): each request of 66 functions and of all 101 phonemes
+  refused, 10,028 refusals. `tests/tract.tcyr` (50, was 48): a tract that takes its formant slots early.
+- **`tests/synthpaths.tcyr`** (30, was 25): the glide on a context, how far it is from every sample's,
+  and that it does not click.
+- **Expectations that changed**, each because what it held was the finding: in `synthpaths`, the 20
+  renders of diphthongs among the 108 compared with 3.9.0's context code are compared with that code in
+  steps of 64 samples; in `allocrefused`, a stream's first sequence makes three requests, not four; in
+  `tract`, a vowel after eight formants takes 0 bytes, not 80. No comparison with a value of the Rust's
+  changed.
+- 23 mutants of the new code. Seven passed at first; the assertions added since catch six. The last
+  leaves out that a stream remembers a phoneme it was refused, and answers alike, as it is refused again.
+- All 30 suites pass on aarch64 under qemu, for Windows under wine and with `--bounds` too, with the same
+  1,761 assertions. With the vibrato's rate at 0, 3,212,911 values of every render path are 3.15.0's bits
+  on x86_64 and on aarch64, the context's diphthongs left out.
+- `benches/hotpath.bcyr` has a diphthong on a context, 18 benches in all.
+
 ## [3.15.0] - 2026-12-24 — a context to use again, a stream to stop, and cyrius 6.7.24
 
 Minor release: new functions, asked for by hoosh and shabda, and a move of the toolchain and the

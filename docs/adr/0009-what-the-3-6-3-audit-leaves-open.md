@@ -87,8 +87,12 @@ without formants. Every path that retargets as it goes now keeps the bank's stat
   plausible value: spectral scratch growth, contour scratch growth in `f0_at`, and
   hisab's `HSB_ERR_ALLOC` from the monotone cubic. Those functions return an f64
   with no error channel, in Rust too, so any sentinel would be a valid-looking
-  value.
-- **PH-3: unchecked fixed-size allocations fault at the null page.** These are small
+  value. Since 3.15.1 `svara_spectrum_estimate_formants`, which returns a vec, reports
+  instead ([ADR-0020](0020-a-refused-allocation-is-an-error.md)).
+- ~~**PH-3: unchecked fixed-size allocations fault at the null page.**~~ **Superseded in
+  3.15.1 by [ADR-0020](0020-a-refused-allocation-is-an-error.md):** the outcome is not the
+  same for a game or a server, and every constructor and render reports a refusal. As it
+  stood: these are small
   allocations of constant size: an amplitude table, VOT timings, a nasalization
   record. Under fault injection on the release tree (2,056 refused allocations),
   all 1,840 faults were at offset 0x10 or less, with no silent wrong answer and no
