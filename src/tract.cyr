@@ -51,6 +51,7 @@ struct SvVocalTract {
     interaction_strength; interaction_feedback; subglottal_coupling;
     subglottal_filter; gain; quality; sample_rate; formants; nasal_place;
     formant_slots; qflags;
+    al;   # the Allocator it came from, for its formant slots (ADR-0021)
 }
 
 # The offsets of the SvVocalTract fields the per-sample code reads and writes (3.8.5).
@@ -91,6 +92,33 @@ fn svara_tract_store_quality(self, q) {
     return 0;
 }
 
+# naad's filter_biquad_new out of an Allocator (glottal.cyr says why).
+#must_use
+fn _svara_biquad_new_a(al, filter_type, sample_rate, frequency, q) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    e = validate_frequency(frequency, sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if ((f64_le(q, 0) == 1) | (naad_is_finite(q) == 0)) { return NAAD_ERR_INVALID_PARAMETER; }
+    if ((filter_type < NAAD_FILTER_LOWPASS) | (filter_type > NAAD_FILTER_PEAK)) { return NAAD_ERR_INVALID_PARAMETER; }
+    var f = alloc_via(al, sizeof(BiquadFilter));
+    if (f == 0) { return NAAD_ERR_ALLOCATION; }
+    BiquadFilter_set_b0(f, F64_ONE);
+    BiquadFilter_set_b1(f, 0);
+    BiquadFilter_set_b2(f, 0);
+    BiquadFilter_set_a1(f, 0);
+    BiquadFilter_set_a2(f, 0);
+    BiquadFilter_set_z1(f, 0);
+    BiquadFilter_set_z2(f, 0);
+    BiquadFilter_set_filter_type(f, filter_type);
+    BiquadFilter_set_sample_rate(f, sample_rate);
+    BiquadFilter_set_frequency(f, frequency);
+    BiquadFilter_set_q(f, q);
+    BiquadFilter_set_gain_db(f, 0);
+    filter_biquad_compute_coefficients(f);
+    return f;
+}
+
 # new -- default neutral vowel (schwa), Full quality. Returns a tract pointer,
 # or a negative SVARA_ERR_* if even the fallback filter cannot be built (a
 # non-positive or non-finite sample_rate is the only way that happens), and
@@ -105,32 +133,40 @@ fn svara_tract_store_quality(self, q) {
 # the panic, and every caller checks it.
 #must_use
 fn svara_tract_new(sample_rate) {
-    var target = svara_vowel_target_from_vowel(SVARA_VOWEL_SCHWA);
+    return svara_tract_new_a(default_alloc(), sample_rate);
+}
+
+# tract_new_a -- as above, from the Allocator `al`, which also gives the slots that another
+# number of formants needs (ADR-0021).
+#must_use
+fn svara_tract_new_a(al, sample_rate) {
+    var target = svara_vowel_target_from_vowel_a(al, SVARA_VOWEL_SCHWA);
     # `fvec` is kept, not discarded: it becomes the tract's `formants` record, so
     # the record always describes the filter that was actually built. Setting it
     # to a fresh zeroed scratch instead left a brand-new tract claiming five
     # 0 Hz formants -- which svara_tract_save then captured and
     # svara_tract_restore correctly refused.
-    var fvec = svara_vowel_target_to_formants(target);
-    var filter = svara_formant_filter_new(fvec, sample_rate);
+    var fvec = svara_vowel_target_to_formants_a(al, target);
+    var filter = svara_formant_filter_new_a(al, fvec, sample_rate);
     # A refused allocation is no reason for the fallback: with memory again it would
     # build a tract of one formant that looked whole.
     if (filter == SVARA_ERR_COMPUTATION) { return filter; }
     if (svara_is_err(filter) == 1) {
         # absolute fallback: single 500 Hz formant
-        fvec = vec_new();
-        var only = svara_formant_new(0, 0, 0);
+        fvec = vec_new_a(al);
+        var only = svara_formant_new_a(al, 0, 0, 0);
         if ((fvec == 0) | (svara_is_err(only) == 1)) { return SVARA_ERR_COMPUTATION; }
         vec_push(fvec, svara_tract_fallback_formant_into(only));
-        filter = svara_formant_filter_new(fvec, sample_rate);
+        filter = svara_formant_filter_new_a(al, fvec, sample_rate);
     }
     if (svara_is_err(filter) == 1) { return filter; }
 
-    var self = alloc(sizeof(SvVocalTract));
+    var self = alloc_via(al, sizeof(SvVocalTract));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
+    SvVocalTract_set_al(self, al);
     SvVocalTract_set_filter(self, filter);
     SvVocalTract_set_formants(self, fvec);
-    var coupling = svara_smooth_new(0, sample_rate);
+    var coupling = svara_smooth_new_a(al, 0, sample_rate);
     if (svara_is_err(coupling) == 1) { return coupling; }
     SvVocalTract_set_nasal_coupling(self, coupling);
     # Both biquads below are fixed-frequency, so each carries its own implied
@@ -141,15 +177,16 @@ fn svara_tract_new(sample_rate) {
     # as the filter pointer and the first render dereferenced it. Report instead:
     # a tract that cannot build its own fixed filters is not a usable tract.
     var nasal_q = f64_div(f64_from(SV_T_NASAL_FREQ_NEUTRAL), f64_from(SV_T_NASAL_BW));   # 2.5
-    var nasal_af = filter_biquad_new(NAAD_FILTER_NOTCH, sample_rate, f64_from(SV_T_NASAL_FREQ_NEUTRAL), nasal_q);
+    var nasal_af = _svara_biquad_new_a(al, NAAD_FILTER_NOTCH, sample_rate, f64_from(SV_T_NASAL_FREQ_NEUTRAL),
+      nasal_q);
     if (naad_is_err(nasal_af) == 1) { return svara_map_naad_error(nasal_af); }
     SvVocalTract_set_nasal_antiformant(self, nasal_af);
     svara_tract_defaults(self);
     var sg_q = f64_div(f64_from(600), f64_from(80));   # 7.5
-    var sg_f = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_from(600), sg_q);
+    var sg_f = _svara_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate, f64_from(600), sg_q);
     if (naad_is_err(sg_f) == 1) { return svara_map_naad_error(sg_f); }
     SvVocalTract_set_subglottal_filter(self, sg_f);
-    var gain = svara_smooth_new(F64_ONE, sample_rate);
+    var gain = svara_smooth_new_a(al, F64_ONE, sample_rate);
     if (svara_is_err(gain) == 1) { return gain; }
     SvVocalTract_set_gain(self, gain);
     SvVocalTract_set_sample_rate(self, sample_rate);
@@ -365,9 +402,10 @@ fn svara_tract_record_formants(self, formants) {
 # when they are refused, with the record as it was.
 #must_use
 fn svara_tract_record_room(self) {
+    var al = svara_own_al(SvVocalTract_al(self));
     if (SvVocalTract_formant_slots(self) != 0) { return SVARA_ERR_NONE; }
-    var slots = alloc(SVARA_MAX_FORMANTS * sizeof(SvFormant));
-    var rec = vec_with_capacity(SVARA_MAX_FORMANTS);
+    var slots = alloc_via(al, SVARA_MAX_FORMANTS * sizeof(SvFormant));
+    var rec = vec_with_capacity_a(al, SVARA_MAX_FORMANTS);
     if ((slots == 0) | (rec == 0)) { return SVARA_ERR_COMPUTATION; }
     var old = SvVocalTract_formants(self);
     var i = 0;

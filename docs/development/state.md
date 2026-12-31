@@ -5,6 +5,14 @@
 
 ## Version
 
+**3.15.2** (2026-12-31) — **sentences in the memory of the caller.** Whatever makes an object has a form
+that takes an Allocator, `..._a(al, ...)`, and an object takes from it what it needs later (ADR-0021).
+kiran asked for it: a program that has started a thread can't lead `alloc` elsewhere any more, and each
+sentence left 395 kB behind. No sample changes. Until the pin of naad moves to 2.3.9 svara builds naad's
+noise generator, LFO and biquad itself. What renders without a context, trajectories, contours, spectra and
+saving still take `alloc`.
+**2,873 assertions / 31 suites**, `cyrius audit` exit 0.
+
 **3.15.1** (2026-12-30) — **the pitch that was asked for, and one sound at a time.** Three findings
 of kiran's. The vibrato stood still at its lowest, 3 to 5 % below every voice (ADR-0018); a diphthong
 on a context took seven times as long as a vowel (ADR-0019); and a refused allocation ended the
@@ -491,10 +499,10 @@ pool, batch renderer, bridge maps). The module port is complete.
 
 ## Tests
 
-1,761 `.tcyr` assertions across 30 suites: error / rng / smooth / lod / formant /
+2,873 `.tcyr` assertions across 31 suites: error / rng / smooth / lod / formant /
 spectral / glottal / tract / voice / phoneme / prosody / trajectory / sequence /
 pool / render / bridge / **serde** / **hardening** / **allocbudget** /
-**allocrefused** / **scratch** / **concurrency** / **stream** / **reset** / **pitch** /
+**allocrefused** / **allocator** / **scratch** / **concurrency** / **stream** / **reset** / **pitch** /
 **oracle** / **integration** / **synthpaths** / **logging** (+ the `svara.tcyr` smoke) — all passing, all lint-clean. One build warning, on purpose:
 `allocrefused.tcyr` redefines `alloc`, and cyrius reports the duplicate. Run one suite: `cyrius test tests/<mod>.tcyr`;
 the whole tree recursively: `cyrius test tests`. `tests/logging.tcyr` needs
@@ -555,6 +563,13 @@ These are not plain parity ports and exist for reasons worth knowing:
   source and the tract, and since 3.15.1 it refuses each request of 66 functions, and of the
   synthesis of all 101 phonemes, alone and with every later one: 10,028 refusals, each of
   which must be an error. A new constructor belongs in its list.
+- **`allocator.tcyr` (1,112, 3.15.2)** — every form that takes an Allocator against the one
+  without `_a`, out of an Allocator whose bytes arrive full of 0x41: the same samples and the
+  same words, nothing taken from `alloc`, and `SVARA_ERR_COMPUTATION` for each request refused,
+  alone and with all after it. It says a sentence as kiran does, all of the 101 phonemes among
+  them, and then on two threads at once. Its first group holds svara's copies of three of
+  naad's constructors to naad's own, word for word; that group goes with the copies when the
+  pin of naad moves.
 - **`allocbudget.tcyr` (124)** — each `_into` variant compared **bit for bit**
   against the allocating function it replaced (exact `assert_eq` on raw f64
   patterns, not tolerances: same arithmetic, same order, so it holds on every
@@ -641,7 +656,7 @@ this pin `cyrius fmt <file>` **rewrites in place** (it does not print to stdout)
 
 ## Dependencies
 
-Pinned tags as of **3.15.1**, the same as 3.15.0's; see [`dependency-watch.md`](dependency-watch.md) for
+Pinned tags as of **3.15.2**, the same as 3.15.0's; see [`dependency-watch.md`](dependency-watch.md) for
 the upgrade policy and the symbols svara actually consumes.
 
 | Dep | Pin | Declared | What svara uses |

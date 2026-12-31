@@ -41,6 +41,7 @@ Decisions about svara — what we chose, the context, and the consequences we ac
 | [0018](0018-the-vibrato-moves-by-whole-periods.md) | The vibrato moves by whole periods, around the f0 asked for | Accepted |
 | [0019](0019-a-glide-on-a-context-moves-every-64-samples.md) | A glide on a context moves every 64 samples | Accepted |
 | [0020](0020-a-refused-allocation-is-an-error.md) | A refused allocation is an error, not the end | Accepted |
+| [0021](0021-constructors-take-an-allocator.md) | Constructors take an Allocator | Accepted |
 
 0003–0006 predate the Cyrius port (Rust v1.0.0) and were re-homed here from
 `docs/architecture/` on 2026-08-26; they are domain decisions and survive the port.

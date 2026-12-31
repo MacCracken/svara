@@ -299,7 +299,13 @@ fn svara_f2_locus_equation(p, out) {
 # ================================================================
 #must_use
 fn svara_phoneme_formants(p) {
-    var dst = alloc(sizeof(SvVowelTarget));
+    return svara_phoneme_formants_a(default_alloc(), p);
+}
+
+# phoneme_formants_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_phoneme_formants_a(al, p) {
+    var dst = alloc_via(al, sizeof(SvVowelTarget));
     if (dst == 0) { return SVARA_ERR_COMPUTATION; }
     return svara_phoneme_formants_into(p, dst);
 }
@@ -521,7 +527,13 @@ struct SvVOT { closure_fraction: f64; burst_fraction: f64; aspiration_fraction: 
 # SVARA_ERR_COMPUTATION when the memory for them is refused.
 #must_use
 fn svara_vot_for_plosive(p) {
-    var self = alloc(sizeof(SvVOT));
+    return svara_vot_for_plosive_a(default_alloc(), p);
+}
+
+# vot_for_plosive_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vot_for_plosive_a(al, p) {
+    var self = alloc_via(al, sizeof(SvVOT));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
     return svara_vot_for_plosive_into(p, self);
 }
@@ -572,8 +584,14 @@ struct SvNasalization { onset: f64; peak_coupling: f64; place: i64; }
 # SVARA_ERR_COMPUTATION when the memory is refused; what renders with one hands it on.
 #must_use
 fn svara_nasalization_for_nasal(nasal) {
+    return svara_nasalization_for_nasal_a(default_alloc(), nasal);
+}
+
+# nasalization_for_nasal_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_nasalization_for_nasal_a(al, nasal) {
     if (svara_nasal_place_for(nasal) < 0) { return 0; }
-    var dst = alloc(sizeof(SvNasalization));
+    var dst = alloc_via(al, sizeof(SvNasalization));
     if (dst == 0) { return SVARA_ERR_COMPUTATION; }
     return svara_nasalization_for_nasal_into(nasal, dst);
 }
@@ -608,9 +626,15 @@ fn svara_nasal_place_for(nasal) {
 # ================================================================
 #must_use
 fn svara_detect_nasalization(phonemes) {
+    return svara_detect_nasalization_a(default_alloc(), phonemes);
+}
+
+# detect_nasalization_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_detect_nasalization_a(al, phonemes) {
     if (svara_is_refused(phonemes) == 1) { return SVARA_ERR_COMPUTATION; }
     var n = vec_len(phonemes);
-    var out = vec_with_capacity(n);
+    var out = vec_with_capacity_a(al, n);
     if (out == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < n) {
@@ -618,7 +642,7 @@ fn svara_detect_nasalization(phonemes) {
         var result = 0;
         if ((c == SVARA_CLASS_VOWEL) | (c == SVARA_CLASS_DIPHTHONG)) {
             if ((i + 1) < n) {
-                result = svara_nasalization_for_nasal(vec_get(phonemes, i + 1));
+                result = svara_nasalization_for_nasal_a(al, vec_get(phonemes, i + 1));
                 if (svara_is_err(result) == 1) { return result; }
             }
         }
@@ -1477,6 +1501,7 @@ struct SvSynthCtx {
     burst_filter; burst_formants; fric_formants; fric_fa; fric_fb;
     vt_raw; vt_target; vt_end; vt_cur;
     seq_voice; seq_nasal; xf_buf; xf_cap;
+    al;   # the Allocator all of it comes from, then and later (ADR-0021)
 }
 
 var SV_PH_CTX_NOISE_SEED = 17;   # where a context's burst and frication noise starts
@@ -1486,15 +1511,24 @@ var SV_PH_CTX_NOISE_SEED = 17;   # where a context's burst and frication noise s
 # cannot build a source or a tract from, what those say.
 #must_use
 fn svara_synthctx_new(voice, sample_rate) {
-    var glottal = svara_voice_create_glottal_source(voice, sample_rate);
+    return svara_synthctx_new_a(default_alloc(), voice, sample_rate);
+}
+
+# synthctx_new_a -- as above, from the Allocator `al`. The context keeps it, and whatever it
+# takes later comes from there: its sample buffer, its filters, what a stream over it needs,
+# and a new source and tract when it is reset to another rate (ADR-0021).
+#must_use
+fn svara_synthctx_new_a(al, voice, sample_rate) {
+    var glottal = svara_voice_create_glottal_source_a(al, voice, sample_rate);
     if (svara_is_err(glottal) == 1) { return svara_err_articulation(glottal); }
-    var tract = svara_tract_new(sample_rate);
+    var tract = svara_tract_new_a(al, sample_rate);
     if (svara_is_err(tract) == 1) { return tract; }
-    var self = alloc(sizeof(SvSynthCtx));
-    var noise = svara_rng_new(SV_PH_CTX_NOISE_SEED);
+    var self = alloc_via(al, sizeof(SvSynthCtx));
+    var noise = svara_rng_new_a(al, SV_PH_CTX_NOISE_SEED);
     # The four targets a phoneme is worked out in, one after the other in one block.
-    var targets = alloc(4 * sizeof(SvVowelTarget));
+    var targets = alloc_via(al, 4 * sizeof(SvVowelTarget));
     if ((self == 0) | (svara_is_err(noise) == 1) | (targets == 0)) { return SVARA_ERR_COMPUTATION; }
+    SvSynthCtx_set_al(self, al);
     SvSynthCtx_set_tract(self, tract);
     SvSynthCtx_set_glottal(self, glottal);
     SvSynthCtx_set_noise(self, noise);
@@ -1534,6 +1568,7 @@ fn svara_synthctx_new(voice, sample_rate) {
 #must_use
 fn svara_synthctx_reset(self, voice, sample_rate) {
     if ((svara_is_refused(self) == 1) | (svara_is_refused(voice) == 1)) { return SVARA_ERR_COMPUTATION; }
+    var al = SvSynthCtx_al(self);
     var g = SvSynthCtx_glottal(self);
     var t = SvSynthCtx_tract(self);
     var e = SVARA_ERR_NONE;
@@ -1547,9 +1582,9 @@ fn svara_synthctx_reset(self, voice, sample_rate) {
         svara_voice_to_glottal(voice, g);
         e = svara_tract_restart(t);
     } else {
-        g = svara_voice_create_glottal_source(voice, sample_rate);
+        g = svara_voice_create_glottal_source_a(al, voice, sample_rate);
         if (svara_is_err(g) == 1) { return svara_err_articulation(g); }
-        t = svara_tract_new(sample_rate);
+        t = svara_tract_new_a(al, sample_rate);
         if (svara_is_err(t) == 1) { return t; }
         SvSynthCtx_set_glottal(self, g);
         SvSynthCtx_set_tract(self, t);
@@ -1575,16 +1610,17 @@ fn svara_synthctx_target(self, phoneme, voice) {
 # a new one would. Returns it, or a neg error with the filter unchanged.
 #must_use
 fn svara_synthctx_burst_filter(self, target) {
+    var al = SvSynthCtx_al(self);
     var fv = SvSynthCtx_burst_formants(self);
     if (fv == 0) {
-        fv = svara_formant_scratch_vec();
+        fv = svara_formant_scratch_vec_a(al);
         if (svara_is_err(fv) == 1) { return fv; }
         SvSynthCtx_set_burst_formants(self, fv);
     }
     svara_vowel_target_to_formants_into(target, fv);
     var f = SvSynthCtx_burst_filter(self);
     if (f == 0) {
-        f = svara_formant_filter_new(fv, SvSynthCtx_sample_rate(self));
+        f = svara_formant_filter_new_a(al, fv, SvSynthCtx_sample_rate(self));
         if (svara_is_err(f) == 1) { return f; }
         SvSynthCtx_set_burst_filter(self, f);
         return f;
@@ -1598,11 +1634,12 @@ fn svara_synthctx_burst_filter(self, target) {
 # formants, on the same terms as svara_synthctx_burst_filter.
 #must_use
 fn svara_synthctx_fric_filter(self, phoneme) {
+    var al = SvSynthCtx_al(self);
     var fv = SvSynthCtx_fric_formants(self);
     if (fv == 0) {
-        fv = vec_new();
-        var fa = svara_formant_new(0, 0, 0);
-        var fb = svara_formant_new(0, 0, 0);
+        fv = vec_new_a(al);
+        var fa = svara_formant_new_a(al, 0, 0, 0);
+        var fb = svara_formant_new_a(al, 0, 0, 0);
         if ((fv == 0) | (svara_is_err(fa) == 1) | (svara_is_err(fb) == 1)) { return SVARA_ERR_COMPUTATION; }
         SvSynthCtx_set_fric_formants(self, fv);
         SvSynthCtx_set_fric_fa(self, fa);
@@ -1611,7 +1648,7 @@ fn svara_synthctx_fric_filter(self, phoneme) {
     var fi = svara_ph_fricative_formants_into(phoneme, fv, SvSynthCtx_fric_fa(self), SvSynthCtx_fric_fb(self));
     var f = SvSynthCtx_fric_filter(self);
     if (f == 0) {
-        f = svara_formant_filter_new(fv, SvSynthCtx_sample_rate(self));
+        f = svara_formant_filter_new_a(al, fv, SvSynthCtx_sample_rate(self));
         if (svara_is_err(f) == 1) { return f; }
         SvSynthCtx_set_fric_filter(self, f);
         return f;
@@ -1631,10 +1668,11 @@ fn svara_synthctx_buffer(self) { return SvSynthCtx_buffer(self); }
 # grow the scratch buffer to at least n slots (never shrinks).
 #must_use
 fn svara_synthctx_ensure_buffer(self, n) {
+    var al = SvSynthCtx_al(self);
     if (SvSynthCtx_buffer_cap(self) < n) {
         # On failure leave the existing buffer and capacity in place and report
         # 0 -- storing the null would poison every later call on this context.
-        var grown = svara_alloc_samples(n);
+        var grown = svara_alloc_samples_a(al, n);
         if (grown == 0) { return 0; }
         SvSynthCtx_set_buffer(self, grown);
         SvSynthCtx_set_buffer_cap(self, n);

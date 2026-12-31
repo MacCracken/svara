@@ -1,0 +1,699 @@
+# allocator.tcyr -- the ..._a forms: all memory from the Allocator a caller hands in
+# (3.15.2, ADR-0021).
+#
+# kiran makes a voice, a sequence and a context for each sentence a figure says, and gives
+# their memory back when it is said. Every form with `_a` has to take all it needs from its
+# Allocator, then and later, sound as the form without `_a` does, and answer
+# SVARA_ERR_COMPUTATION when there is nothing left. alloc_used() counts what the global heap
+# gave out: it must stand still. tests/allocrefused.tcyr holds the forms without `_a` to a
+# refusal in the same way.
+#
+# svara builds naad's parts itself, because the constructors of the naad it pins only know
+# alloc(). The first group holds each of those copies to naad's own, word for word.
+
+include "lib/hisab.cyr"
+include "lib/goonj.cyr"
+include "lib/naad.cyr"
+include "lib/hashmap.cyr"
+include "lib/bayan.cyr"
+include "lib/thread.cyr"
+include "src/error.cyr"
+include "src/rng.cyr"
+include "src/smooth.cyr"
+include "src/lod.cyr"
+include "src/formant.cyr"
+include "src/spectral.cyr"
+include "src/glottal.cyr"
+include "src/tract.cyr"
+include "src/voice.cyr"
+include "src/phoneme.cyr"
+include "src/prosody.cyr"
+include "src/trajectory.cyr"
+include "src/sequence.cyr"
+include "src/pool.cyr"
+include "src/render.cyr"
+
+alloc_init();
+var SR = f64_from(44100);
+
+# ================================================================
+# An Allocator whose bytes arrive full of 0x41. After al_left requests it refuses: every
+# one from there on, or with al_once the next one alone. al_asked counts them.
+# ================================================================
+var AL_BYTES = 0x1000000;   # 16 MiB, touched only as far as a case allocates
+var al_base = alloc(AL_BYTES);
+var al_at = 0;
+var al_left = 0 - 1;        # requests until the refusals begin; below 0, none come
+var al_once = 0;
+var al_asked = 0;
+
+# al_alloc(state, size) -- the next `size` bytes, all 0x41, or 0.
+fn al_alloc(state, size) {
+    al_asked = al_asked + 1;
+    if (al_left == 0) {
+        if (al_once == 1) { al_left = 0 - 1; }
+        return 0;
+    }
+    if (al_left > 0) { al_left = al_left - 1; }
+    if (size <= 0) { return 0; }
+    var n = (size + 15) & (0 - 16);
+    if (al_at + n > AL_BYTES) { return 0; }
+    var p = al_base + al_at;
+    al_at = al_at + n;
+    memset(p, 0x41, n);
+    return p;
+}
+# al_realloc(...) -- a fresh block with the old bytes copied in.
+fn al_realloc(state, old, old_size, new_size) {
+    var p = al_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    var keep = old_size;
+    if (new_size < keep) { keep = new_size; }
+    if (old != 0) { memcpy(p, old, keep); }
+    return p;
+}
+# al_free(...) -- keeps everything until the reset, as an arena does.
+fn al_free(state, p) { return 0; }
+# al_reset(state) -- hand the same bytes out again.
+fn al_reset(state) { al_at = 0; return 0; }
+var AL = allocator_new(&al_alloc, &al_realloc, &al_free, &al_reset, 0);
+
+# al_open(left) -- everything back, and refusals after `left` requests.
+fn al_open(left) {
+    reset_via(AL);
+    al_left = left;
+    al_asked = 0;
+    return AL;
+}
+
+# ================================================================
+# FNV-1a over 64-bit words, in a word `h` of the caller's: two threads speak at once below.
+# ================================================================
+# mix(h, v) -- fold v in.
+fn mix(h, v) { store64(h, (load64(h) ^ v) * 0x100000001B3); return 0; }
+# mix_part(h, p, size, skip) -- fold a struct in, but for the fields `skip` has a bit for.
+fn mix_part(h, p, size, skip) {
+    var i = 0;
+    while (i < size / 8) {
+        if (((skip >> i) & 1) == 0) { mix(h, load64(p + i * 8)); }
+        i = i + 1;
+    }
+    return 0;
+}
+# mix_buf(h, buf, n) -- fold n words in.
+fn mix_buf(h, buf, n) { return mix_part(h, buf, n * 8, 0); }
+# mix_vec(h, v) -- fold a vec's length and every element in.
+fn mix_vec(h, v) {
+    mix(h, vec_len(v));
+    return mix_buf(h, load64(v), vec_len(v));
+}
+# mix_formants(h, v) -- a vec of formants.
+fn mix_formants(h, v) {
+    mix(h, vec_len(v));
+    var i = 0;
+    while (i < vec_len(v)) { mix_part(h, vec_get(v, i), sizeof(SvFormant), 0); i = i + 1; }
+    return 0;
+}
+# mix_filter(h, f) -- a formant filter with its bank and its DC blocker.
+fn mix_filter(h, f) {
+    mix(h, SvFormantFilter_sample_rate(f));
+    mix_part(h, SvFormantFilter_dc(f), sizeof(SvDcBlocker), 0);
+    var b = SvFormantFilter_bank(f);
+    var skip = (1 << (offsetof(SvFormantBank, slot) / 8)) | (1 << (offsetof(SvFormantBank, trig) / 8));
+    mix_part(h, b, sizeof(SvFormantBank), skip);
+    mix_part(h, SvFormantBank_slot(b), SVARA_MAX_FORMANTS * SV_FSLOT_BYTES, 0);
+    return mix_part(h, SvFormantBank_trig(b), SVARA_MAX_FORMANTS * 64, 0);
+}
+# mix_glottal(h, g) -- a source with its three generators, but for its tone buffers and `al`.
+fn mix_glottal(h, g) {
+    var skip = (1 << (offsetof(SvGlottalSource, rng) / 8)) | (1 << (offsetof(SvGlottalSource, aspiration_noise) / 8))
+    | (1 << (offsetof(SvGlottalSource, vibrato_lfo) / 8)) | (1 << (offsetof(SvGlottalSource, tone_xs) / 8))
+    | (1 << (offsetof(SvGlottalSource, tone_ys) / 8)) | (1 << (offsetof(SvGlottalSource, al) / 8));
+    # What only a tone or a tilt sets is read behind the word that says so.
+    skip = skip | (1 << (offsetof(SvGlottalSource, tone_base) / 8)) | (1 << (offsetof(SvGlottalSource, tone_span) / 8))
+    | (1 << (offsetof(SvGlottalSource, tone_pos) / 8));
+    mix_part(h, g, sizeof(SvGlottalSource), skip);
+    mix_part(h, SvGlottalSource_rng(g), sizeof(SvRng), 0);
+    mix(h, load64(NoiseGenerator_rng(SvGlottalSource_aspiration_noise(g))));
+    return mix_part(h, SvGlottalSource_vibrato_lfo(g), sizeof(Lfo), 1 << (offsetof(Lfo, rng) / 8));
+}
+# mix_tract(h, t) -- a tract with its filters, smoothers and formants.
+fn mix_tract(h, t) {
+    var skip = (1 << (offsetof(SvVocalTract, filter) / 8)) | (1 << (offsetof(SvVocalTract, nasal_coupling) / 8))
+    | (1 << (offsetof(SvVocalTract, nasal_antiformant) / 8)) | (1 << (offsetof(SvVocalTract, subglottal_filter) / 8))
+    | (1 << (offsetof(SvVocalTract, gain) / 8)) | (1 << (offsetof(SvVocalTract, formants) / 8))
+    | (1 << (offsetof(SvVocalTract, formant_slots) / 8)) | (1 << (offsetof(SvVocalTract, al) / 8));
+    mix_part(h, t, sizeof(SvVocalTract), skip);
+    mix_filter(h, SvVocalTract_filter(t));
+    mix_part(h, SvVocalTract_nasal_coupling(t), sizeof(SvSmoothedParam), 0);
+    mix_part(h, SvVocalTract_gain(t), sizeof(SvSmoothedParam), 0);
+    mix_part(h, SvVocalTract_nasal_antiformant(t), sizeof(BiquadFilter), 0);
+    mix_part(h, SvVocalTract_subglottal_filter(t), sizeof(BiquadFilter), 0);
+    return mix_formants(h, SvVocalTract_formants(t));
+}
+
+# ================================================================
+# How many words of two objects differ, but for the fields `skip` has a bit for.
+# ================================================================
+fn words_off(a, b, size, skip) {
+    if ((a <= 0) | (b <= 0)) { return size; }
+    var off = 0;
+    var i = 0;
+    while (i < size / 8) {
+        if (((skip >> i) & 1) == 0) {
+            if (load64(a + i * 8) != load64(b + i * 8)) { off = off + 1; }
+        }
+        i = i + 1;
+    }
+    return off;
+}
+
+test_group("naad's parts, built here, are what naad builds");
+var al = al_open(0 - 1);
+var t = NOISE_WHITE;
+while (t <= NOISE_BROWN) {
+    var ours = _svara_noise_new_a(al, t, 41 * t);
+    var theirs = noise_new(t, 41 * t);
+    assert_eq(words_off(ours, theirs, sizeof(NoiseGenerator), 0x6), 0, "a noise generator");
+    assert_eq(load64(NoiseGenerator_rng(ours)), load64(NoiseGenerator_rng(theirs)), "its random state");
+    var vo = NoiseGenerator_pink_octaves(ours);
+    var vt = NoiseGenerator_pink_octaves(theirs);
+    assert_eq(vec_len(vo), vec_len(vt), "as many octaves");
+    assert_eq(words_off(load64(vo), load64(vt), vec_len(vt) * 8, 0), 0, "and the same");
+    t = t + 1;
+}
+t = MODULATION_LFO_SINE;
+while (t <= MODULATION_LFO_SAMPLE_AND_HOLD) {
+    var ours = _svara_lfo_new_a(al, t, f64_from(3), SR);
+    var theirs = modulation_lfo_new(t, f64_from(3), SR);
+    assert_eq(words_off(ours, theirs, sizeof(Lfo), 1 << 7), 0, "an LFO");
+    assert_eq(load64(Lfo_rng(ours)), load64(Lfo_rng(theirs)), "and its random state");
+    t = t + 1;
+}
+t = NAAD_FILTER_LOWPASS;
+while (t <= NAAD_FILTER_PEAK) {
+    assert_eq(words_off(_svara_biquad_new_a(al, t, SR, f64_from(900), 1.5),
+        filter_biquad_new(t, SR, f64_from(900), 1.5), sizeof(BiquadFilter), 0), 0, "a filter");
+    t = t + 1;
+}
+
+test_group("and what naad refuses, they refuse with the same code, and take nothing");
+var NAN = 0x7FF8000000000000;
+var HZ = f64_from(900);
+al = al_open(0 - 1);
+assert_eq(_svara_lfo_new_a(al, 0, HZ, 0), modulation_lfo_new(0, HZ, 0), "an LFO at no rate");
+assert_eq(_svara_lfo_new_a(al, 0, NAN, SR), modulation_lfo_new(0, NAN, SR), "of a NaN frequency");
+assert_eq(_svara_lfo_new_a(al, 0, f64_from(0 - 1), SR), modulation_lfo_new(0, f64_from(0 - 1), SR), "a negative one");
+assert_eq(_svara_lfo_new_a(al, 9, F64_ONE, SR), modulation_lfo_new(9, F64_ONE, SR), "a shape there is not");
+assert_eq(_svara_lfo_new_a(al, 0 - 1, F64_ONE, SR), modulation_lfo_new(0 - 1, F64_ONE, SR), "nor this");
+assert_eq(_svara_biquad_new_a(al, 0, 0, HZ, F64_ONE), filter_biquad_new(0, 0, HZ, F64_ONE), "a filter at no rate");
+assert_eq(_svara_biquad_new_a(al, 0, SR, SR, F64_ONE), filter_biquad_new(0, SR, SR, F64_ONE), "above Nyquist");
+assert_eq(_svara_biquad_new_a(al, 0, SR, HZ, 0), filter_biquad_new(0, SR, HZ, 0), "no width");
+assert_eq(_svara_biquad_new_a(al, 0, SR, HZ, NAN), filter_biquad_new(0, SR, HZ, NAN), "a NaN for it");
+assert_eq(_svara_biquad_new_a(al, 8, SR, HZ, F64_ONE), filter_biquad_new(8, SR, HZ, F64_ONE), "a type there is not");
+assert_eq(_svara_biquad_new_a(al, 0 - 1, SR, HZ, F64_ONE), filter_biquad_new(0 - 1, SR, HZ, F64_ONE), "nor this");
+assert_eq(al_asked, 0, "none of them asked for memory");
+
+# ================================================================
+# The cases, f(al, arg, h): each returns 0 or the first error, and folds what it makes into
+# the word at `h`. `al` 0 means the forms without `_a`.
+# ================================================================
+var FROM_VOWEL = 0;    # a target the small cases work on, from the global heap
+FROM_VOWEL = svara_vowel_target_from_vowel(SVARA_VOWEL_I);
+var MAN = svara_voice_new_male();
+
+var HISS = vec_new();       # some sounds, two of them vowels before a nasal
+vec_push(HISS, SVARA_PH_FRIC_S);
+vec_push(HISS, SVARA_PH_VOWEL_I);
+vec_push(HISS, SVARA_PH_NASAL_N);
+vec_push(HISS, SVARA_PH_VOWEL_A);
+vec_push(HISS, SVARA_PH_NASAL_M);
+var LONG = vec_new();       # as many durations as HISS has sounds
+var WRONG_ONE = vec_new();  # as many sounds, the last of which there is not
+vec_push(WRONG_ONE, SVARA_PH_VOWEL_I);
+vec_push(WRONG_ONE, SVARA_PH_VOWEL_A);
+vec_push(WRONG_ONE, SVARA_PH_FRIC_S);
+vec_push(WRONG_ONE, SVARA_PH_VOWEL_A);
+vec_push(WRONG_ONE, SVARA_PHONEME_COUNT);
+while (vec_len(LONG) < vec_len(HISS)) { vec_push(LONG, 0.015); }
+
+# who(al, k) -- a man, a woman, a child, or the default, each changed by every builder.
+#must_use
+fn who(al, k) {
+    var v = 0;
+    if (al == 0) {
+        if (k == 0) { v = svara_voice_new_male(); }
+        if (k == 1) { v = svara_voice_new_female(); }
+        if (k == 2) { v = svara_voice_new_child(); }
+        if (k == 3) { v = svara_voice_default(); }
+    } else {
+        if (k == 0) { v = svara_voice_new_male_a(al); }
+        if (k == 1) { v = svara_voice_new_female_a(al); }
+        if (k == 2) { v = svara_voice_new_child_a(al); }
+        if (k == 3) { v = svara_voice_default_a(al); }
+    }
+    v = svara_voice_with_vibrato_depth(svara_voice_with_vibrato_rate(v, 5.0), 0.03);
+    v = svara_voice_with_shimmer(svara_voice_with_jitter(svara_voice_with_breathiness(v, 0.1), 0.01), 0.02);
+    v = svara_voice_with_f0_range(svara_voice_with_formant_scale(v, 1.1), 30.0);
+    return svara_voice_with_effort(svara_voice_with_bandwidth_widening(v, 0.5), k);
+}
+
+var SMALL = 22;
+# small(al, w, h) -- the parts, one by one.
+fn small(al, w, h) {
+    var p = 0;
+    if (w == 0) {
+        if (al == 0) { p = svara_rng_new(77); } else { p = svara_rng_new_a(al, 77); }
+        if (p < 0) { return p; }
+        return mix_part(h, p, sizeof(SvRng), 0);
+    }
+    if (w == 1) {
+        if (al == 0) { p = svara_smooth_new(0.5, SR); } else { p = svara_smooth_new_a(al, 0.5, SR); }
+        if (p < 0) { return p; }
+        return mix_part(h, p, sizeof(SvSmoothedParam), 0);
+    }
+    if (w == 2) {
+        if (al == 0) { p = svara_formant_new(500.0, 80.0, 1.0); }
+        else { p = svara_formant_new_a(al, 500.0, 80.0, 1.0); }
+        if (p < 0) { return p; }
+        return mix_part(h, p, sizeof(SvFormant), 0);
+    }
+    if (w < 9) {
+        if (al == 0) {
+            if (w == 3) { p = svara_vowel_target_new(1.0, 2.0, 3.0, 4.0, 5.0); }
+            if (w == 4) { p = svara_vowel_target_from_vowel(SVARA_VOWEL_U); }
+            if (w == 5) { p = svara_vowel_target_interpolate(FROM_VOWEL, FROM_VOWEL, 0.5); }
+            if (w == 6) { p = svara_phoneme_formants(SVARA_PH_NASAL_M); }
+            if (w == 7) { p = svara_voice_apply_formant_scale(MAN, FROM_VOWEL); }
+            if (w == 8) { p = svara_voice_apply_formant_scale_with_effort(MAN, FROM_VOWEL, SVARA_EFFORT_LOUD); }
+        } else {
+            if (w == 3) { p = svara_vowel_target_new_a(al, 1.0, 2.0, 3.0, 4.0, 5.0); }
+            if (w == 4) { p = svara_vowel_target_from_vowel_a(al, SVARA_VOWEL_U); }
+            if (w == 5) { p = svara_vowel_target_interpolate_a(al, FROM_VOWEL, FROM_VOWEL, 0.5); }
+            if (w == 6) { p = svara_phoneme_formants_a(al, SVARA_PH_NASAL_M); }
+            if (w == 7) { p = svara_voice_apply_formant_scale_a(al, MAN, FROM_VOWEL); }
+            if (w == 8) { p = svara_voice_apply_formant_scale_with_effort_a(al, MAN, FROM_VOWEL, SVARA_EFFORT_LOUD); }
+        }
+        if (p < 0) { return p; }
+        return mix_part(h, p, sizeof(SvVowelTarget), 0);
+    }
+    if (w == 9) {
+        var five = 0;
+        if (al == 0) { five = svara_vowel_target_to_formants(FROM_VOWEL); p = svara_formant_filter_new(five, SR); }
+        else { five = svara_vowel_target_to_formants_a(al, FROM_VOWEL); p = svara_formant_filter_new_a(al, five, SR); }
+        if (p < 0) { return p; }
+        mix_formants(h, five);
+        return mix_filter(h, p);
+    }
+    if (w == 10) {
+        if (al == 0) { p = svara_effort_params(SVARA_EFFORT_SOFT); }
+        else { p = svara_effort_params_a(al, SVARA_EFFORT_SOFT); }
+        if (p < 0) { return p; }
+        return mix_part(h, p, sizeof(SvEffortParams), 0);
+    }
+    if (w == 11) {
+        if (al == 0) { p = svara_vot_for_plosive(SVARA_PH_PLOSIVE_K); }
+        else { p = svara_vot_for_plosive_a(al, SVARA_PH_PLOSIVE_K); }
+        if (p < 0) { return p; }
+        return mix_part(h, p, sizeof(SvVOT), 0);
+    }
+    if (w < 14) {    # a source as a voice has it, and one with an effort
+        if (al == 0) {
+            if (w == 12) { p = svara_voice_create_glottal_source(MAN, SR); }
+            if (w == 13) { p = svara_voice_create_glottal_source_with_effort(MAN, SVARA_EFFORT_WHISPER, SR); }
+        } else {
+            if (w == 12) { p = svara_voice_create_glottal_source_a(al, MAN, SR); }
+            if (w == 13) { p = svara_voice_create_glottal_source_with_effort_a(al, MAN, SVARA_EFFORT_WHISPER, SR); }
+        }
+        if (p < 0) { return p; }
+        mix_glottal(h, p);
+        var e = svara_glottal_set_tone(p, SVARA_TONE_DIPPING, f64_from(120), 900);    # wants its buffers now
+        if (e < 0) { return e; }
+        var i = 0;
+        while (i < 1000) { mix(h, svara_glottal_next_sample(p)); i = i + 1; }
+        return 0;
+    }
+    if (w < 17) {    # a tract at three rates: with five formants, and on its fallback of one
+        var rate = SR;
+        if (w == 15) { rate = f64_from(7000); }
+        if (w == 16) { rate = f64_from(4000); }
+        if (al == 0) { p = svara_tract_new(rate); } else { p = svara_tract_new_a(al, rate); }
+        if (p < 0) { return p; }
+        mix_tract(h, p);
+        var e = svara_tract_record_room(p);    # another number of formants wants slots
+        if (e < 0) { return e; }
+        var i = 0;
+        while (i < 300) { mix(h, svara_tract_process_sample(p, f64_div(f64_from(i % 50), f64_from(50)))); i = i + 1; }
+        return mix_tract(h, p);
+    }
+    if (w == 17) {
+        var evs = 0;
+        var e = 0;
+        if (al == 0) { e = svara_phoneme_event_with_tone(3, 0.2, 1, SVARA_TONE_LOW); }
+        else { e = svara_phoneme_event_with_tone_a(al, 3, 0.2, 1, SVARA_TONE_LOW); }
+        if (e == 0) { return SVARA_ERR_COMPUTATION; }
+        if (al == 0) { evs = vec_new(); } else { evs = vec_new_a(al); }
+        if (evs == 0) { return SVARA_ERR_COMPUTATION; }
+        vec_push(evs, e);
+        if (al == 0) { evs = svara_phoneme_events_copy(evs); } else { evs = svara_phoneme_events_copy_a(al, evs); }
+        if (evs < 0) { return evs; }
+        return mix_part(h, vec_get(evs, 0), sizeof(SvPhonemeEvent), 0);
+    }
+    if (w == 18) {
+        var v = 0;
+        if (al == 0) { v = svara_vec_copy(HISS); } else { v = svara_vec_copy_a(al, HISS); }
+        if (v < 0) { return v; }
+        mix_vec(h, v);
+        # A buffer too short for what it is said to hold is copied.
+        if (al == 0) { v = svara_vec_adopt(load64(HISS), 3, 16); }
+        else { v = svara_vec_adopt_a(al, load64(HISS), 3, 16); }
+        if (v < 0) { return v; }
+        mix_vec(h, v);
+        # And one that holds nothing makes an empty vec.
+        if (al == 0) { v = svara_vec_adopt(load64(HISS), 0, 40); }
+        else { v = svara_vec_adopt_a(al, load64(HISS), 0, 40); }
+        if (v < 0) { return v; }
+        return mix_vec(h, v);
+    }
+    if (w == 19) {
+        var v = 0;
+        if (al == 0) { v = svara_detect_nasalization(HISS); } else { v = svara_detect_nasalization_a(al, HISS); }
+        if (v < 0) { return v; }
+        var i = 0;
+        while (i < vec_len(v)) {
+            if (vec_get(v, i) != 0) { mix_part(h, vec_get(v, i), sizeof(SvNasalization), 0); } else { mix(h, 0); }
+            i = i + 1;
+        }
+        return 0;
+    }
+    if (w == 20) {
+        var v = 0;
+        if (al == 0) { v = svara_vec_empty(); } else { v = svara_vec_empty_a(al); }
+        if (v < 0) { return v; }
+        var i = 0;
+        while (i < 40) {
+            var e = 0;
+            if (al == 0) { e = svara_vec_append(v, i); } else { e = svara_vec_append_a(al, v, i); }
+            if (e < 0) { return e; }
+            i = i + 1;
+        }
+        return mix_vec(h, v);
+    }
+    # An output that knows nothing of its length, which grows twice.
+    var acc[24];
+    var e = 0;
+    if (al == 0) { e = svara_samples_acc_init(&acc, 5); } else { e = svara_samples_acc_init_a(al, &acc, 5); }
+    if (e < 0) { return e; }
+    if (al == 0) { p = svara_samples_acc_vec(&acc); } else { p = svara_samples_acc_vec_a(al, &acc); }
+    if (p < 0) { return p; }
+    mix_vec(h, p);    # nothing so far
+    var i = 0;
+    while (i < 6) {
+        if (al == 0) { e = svara_samples_acc_append(&acc, load64(HISS), vec_len(HISS)); }
+        else { e = svara_samples_acc_append_a(al, &acc, load64(HISS), vec_len(HISS)); }
+        if (e < 0) { return e; }
+        i = i + 1;
+    }
+    if (al == 0) { p = svara_samples_acc_vec(&acc); } else { p = svara_samples_acc_vec_a(al, &acc); }
+    if (p < 0) { return p; }
+    return mix_vec(h, p);
+}
+# push_all(al, s, n) -- the first n phonemes of a walk through all of them, a tone on every
+# third. More than sixteen, so that the events outgrow their first room.
+#must_use
+fn push_all(al, s, n) {
+    var i = 0;
+    while (i < n) {
+        var ph = (i * 37) % SVARA_PHONEME_COUNT;
+        var tone = SVARA_TONE_NONE;
+        if (i % 3 == 0) { tone = i % 9; }
+        var e = 0;
+        if (al == 0) { e = svara_sequence_push(s, svara_phoneme_event_with_tone(ph, 0.012, i % 3, tone)); }
+        else { e = svara_sequence_push_a(al, s, svara_phoneme_event_with_tone_a(al, ph, 0.012, i % 3, tone)); }
+        if (e < 0) { return e; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# say(al, n, h) -- what kiran does for a sentence of n sounds: a voice, a sequence and a
+# context, all the memory for the sentence first, and then one sound after the other.
+fn say(al, n, h) {
+    var v = who(al, n % 3);
+    var s = 0;
+    if (al == 0) { s = svara_sequence_new(); } else { s = svara_sequence_new_a(al); }
+    if (s < 0) { return s; }
+    if (al == 0) { v = svara_seq_voice_clone(v); } else { v = svara_seq_voice_clone_a(al, v); }
+    if (v < 0) { return v; }
+    var e = push_all(al, s, n);
+    if (e < 0) { return e; }
+    var c = 0;
+    if (al == 0) { c = svara_synthctx_new(v, SR); } else { c = svara_synthctx_new_a(al, v, SR); }
+    if (c < 0) { return c; }
+    var events = svara_sequence_events(s);
+    var i = 0;
+    while (i < n) {
+        var ev = vec_get(events, i);
+        e = svara_synthctx_prepare(c, SvPhonemeEvent_phoneme(ev), v, 900, SvPhonemeEvent_tone(ev));
+        if (e < 0) { return e; }
+        i = i + 1;
+    }
+    var out = svara_seq_xf_room(c, 0, 1800);
+    if (out == 0) { return SVARA_ERR_COMPUTATION; }
+    var made = 0;
+    i = 0;
+    while (i < n) {
+        var ev = vec_get(events, i);
+        made = svara_synthctx_synthesize_toned(c, SvPhonemeEvent_phoneme(ev), v, svara_seq_duration_at(events, i, 1.0),
+          0, SvPhonemeEvent_tone(ev));
+        if (made < 0) { return made; }
+        mix(h, made);
+        mix_buf(h, svara_synthctx_buffer(c), made);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# A sink that folds what it gets into the word at `user`.
+fn hash_sink(user, samples, count) { return mix_buf(user, samples, count); }
+
+# streamed(al, n, h) -- a stream over n sounds, on a context that has made nothing yet, and
+# then on the same context reset to another rate and voice, where it takes new filters.
+fn streamed(al, n, h) {
+    var s = 0;
+    var c = 0;
+    var st = 0;
+    if (al == 0) { s = svara_sequence_new(); } else { s = svara_sequence_new_a(al); }
+    if (s < 0) { return s; }
+    var e = push_all(al, s, n);
+    if (e < 0) { return e; }
+    if (al == 0) { c = svara_synthctx_new(MAN, SR); } else { c = svara_synthctx_new_a(al, MAN, SR); }
+    if (c < 0) { return c; }
+    var round = 0;
+    while (round < 2) {
+        if (al == 0) { st = svara_stream_new(s, MAN, c, 1.0); } else { st = svara_stream_new_a(al, s, MAN, c, 1.0); }
+        if (st < 0) { return st; }
+        var r = 1;
+        while (r == 1) { r = svara_stream_next(st, &hash_sink, h); }
+        if (r < 0) { return r; }
+        mix(h, svara_stream_passed(st));
+        mix_glottal(h, SvSynthCtx_glottal(c));
+        mix_tract(h, SvSynthCtx_tract(c));
+        e = svara_synthctx_reset(c, MAN, f64_from(48000));
+        if (e < 0) { return e; }
+        round = round + 1;
+    }
+    return 0;
+}
+
+# rendered(al, ph, h) -- one phoneme on a new context, which finds out by itself what it
+# needs, with a vowel through the nose before a nasal.
+fn rendered(al, ph, h) {
+    var c = 0;
+    var nose = 0;
+    if (al == 0) { c = svara_synthctx_new(MAN, SR); } else { c = svara_synthctx_new_a(al, MAN, SR); }
+    if (c < 0) { return c; }
+    if (al == 0) { nose = svara_nasalization_for_nasal(SVARA_PH_NASAL_N); }
+    else { nose = svara_nasalization_for_nasal_a(al, SVARA_PH_NASAL_N); }
+    if (nose < 0) { return nose; }
+    var n = svara_synthctx_synthesize_toned(c, ph, MAN, 0.02, nose, SVARA_TONE_RISING);
+    if (n < 0) { return n; }
+    return mix_buf(h, svara_synthctx_buffer(c), n);
+}
+
+# batched(al, k, h) -- a batch by both ways in, rendered, emptied and filled again.
+fn batched(al, k, h) {
+    var b = 0;
+    if (al == 0) { b = svara_batch_new(MAN, SR); } else { b = svara_batch_new_a(al, MAN, SR); }
+    if (b < 0) { return b; }
+    var round = 0;
+    while (round < 2) {
+        var i = 0;
+        while (i < 18) {
+            var e = svara_batch_push(b, (i * 7) % 60, 0.01, i % 3);
+            if (e < 0) { return e; }
+            i = i + 1;
+        }
+        var x = svara_batch_extend(b, SvBatchRenderer_events(b));
+        if (x < 0) { return x; }
+        if (svara_batch_len(b) != 36) { return 1; }
+        var out = svara_batch_render_with_progress(b, &no_progress, 0);
+        if (out < 0) { return out; }
+        mix_vec(h, SvRenderOutput_samples(out));
+        mix_part(h, SvRenderOutput_progress(out), sizeof(SvRenderProgress), 0);
+        svara_batch_clear(b);
+        # Without memory for a new queue the one it has is emptied.
+        mix(h, svara_batch_len(b));
+        round = round + 1;
+    }
+    # A batch with a sound there is not has no length that it could make room for.
+    var bad = svara_batch_push(b, SVARA_PH_VOWEL_A, 0.01, 0);
+    if (bad < 0) { return bad; }
+    bad = svara_batch_push(b, SVARA_PHONEME_COUNT, 0.01, 0);
+    if (bad < 0) { return bad; }
+    bad = svara_batch_render_all(b);
+    if (bad == SVARA_ERR_INVALID_PHONEME) { return 0; }
+    return bad;
+}
+# A progress callback that keeps nothing.
+fn no_progress(user, progress) { return 0; }
+
+# pooled(al, k, h) -- a pool warmed for 20 ms, a batch through it and one sound more.
+fn pooled(al, k, h) {
+    var p = 0;
+    if (al == 0) { p = svara_pool_with_capacity(MAN, SR, 0.02); }
+    else { p = svara_pool_with_capacity_a(al, MAN, SR, 0.02); }
+    if (p < 0) { return p; }
+    var v = svara_pool_render_batch(p, HISS, LONG, MAN);
+    if (v < 0) { return v; }
+    mix_vec(h, v);
+    var n = svara_pool_render(p, SVARA_PH_AFFR_CH, MAN, 0.03);
+    if (n < 0) { return n; }
+    mix_buf(h, svara_pool_buffer(p), n);
+    v = svara_pool_render_batch(p, WRONG_ONE, LONG, MAN);    # as above
+    if (v == SVARA_ERR_INVALID_PHONEME) { return 0; }
+    return v;
+}
+
+# voiced(al, k, h) -- the voices.
+fn voiced(al, k, h) {
+    var v = who(al, k);
+    if (v < 0) { return v; }
+    return mix_part(h, v, sizeof(SvVoiceProfile), 0);
+}
+
+var refusals = 0;
+var EMPTY = 0xCBF29CE484222325;
+# held(name, f, arg) -- f(AL, arg, h) gives the hash that f(0, arg, h) does, twice over the
+# same bytes, and takes nothing from the global heap. Then it runs with every request
+# refused from the nth on, for one n after the other, and with the nth refused alone. Each
+# is SVARA_ERR_COMPUTATION, or, where `may` is 1, all of the work without what was refused.
+fn held(name, f, arg, may) {
+    var want = EMPTY;
+    assert_eq(fncall3(f, 0, arg, &want), 0, name);
+    var before = alloc_used();
+    var got = EMPTY;
+    assert_eq(fncall3(f, al_open(0 - 1), arg, &got), 0, "out of the Allocator");
+    assert_eq(got, want, "the same bits");
+    var needs = al_asked;
+    got = EMPTY;
+    assert_eq(fncall3(f, al_open(needs), arg, &got), 0, "again, with nothing to spare");
+    assert_eq(got, want, "the same");
+    var wrong = 0;
+    var n = 0;
+    while (n < needs) {
+        al_once = 0;
+        while (al_once < 2) {
+            got = EMPTY;
+            var r = fncall3(f, al_open(n), arg, &got);
+            if (r != SVARA_ERR_COMPUTATION) {
+                if ((may == 0) | (r != 0) | (got != want)) { wrong = wrong + 1; }
+            }
+            refusals = refusals + 1;
+            al_once = al_once + 1;
+        }
+        al_once = 0;
+        n = n + 1;
+    }
+    assert(needs > 0, "it asked for memory");
+    assert_eq(wrong, 0, "every refusal is SVARA_ERR_COMPUTATION");
+    assert_eq(alloc_used() - before, 0, "nothing came from alloc()");
+    return 0;
+}
+
+var k = 0;
+test_group("the parts");
+while (k < SMALL) { held("a part", &small, k, 0); k = k + 1; }
+test_group("the voices");
+k = 0;
+while (k < 4) { held("a voice", &voiced, k, 0); k = k + 1; }
+test_group("a sentence, sound by sound");
+held("twenty sounds", &say, 20, 0);
+held("all of them", &say, SVARA_PHONEME_COUNT, 0);
+test_group("a stream, and its context at another rate");
+held("streamed", &streamed, SVARA_PHONEME_COUNT, 0);
+test_group("each phoneme on a context of its own");
+k = 0;
+while (k < SVARA_PHONEME_COUNT) { held("a phoneme", &rendered, k, 0); k = k + 1; }
+test_group("a batch and a pool");
+held("a batch", &batched, 0, 1);
+held("a pool", &pooled, 0, 0);
+fmt_int(refusals);
+println(" refusals");
+assert(refusals > 5000, "thousands of refusals");
+
+# ================================================================
+test_group("what keeps no Allocator takes from alloc()");
+# A source or a tract whose fields a consumer wrote, as prani writes them, holds 0 there.
+var bare = svara_glottal_new_a(al_open(0 - 1), f64_from(120), SR);
+SvGlottalSource_set_al(bare, 0);
+al_open(0);
+assert_eq(svara_glottal_tone_room(bare), SVARA_ERR_NONE, "its tone buffers");
+var bare_tract = svara_tract_new(f64_from(7000));
+SvVocalTract_set_al(bare_tract, 0);
+assert_eq(svara_tract_record_room(bare_tract), SVARA_ERR_NONE, "and its slots");
+assert_eq(svara_own_al(0), default_alloc(), "come from there");
+assert_eq(svara_own_al(AL), AL, "and one it keeps is the one");
+
+# ================================================================
+test_group("beside threads: sentences in one arena");
+# alloc_push leads alloc() into an arena, and refuses for good from the first thread on. The
+# forms with `_a` don't need it. Two threads say forty sentences each, each in an arena of
+# its own.
+var SAID = EMPTY;
+assert_eq(say(0, 20, &SAID), 0, "a sentence");
+var WRONG: i64[2];
+var ARENAS: i64[2];
+ARENAS[0] = arena_allocator(0x100000);
+ARENAS[1] = arena_allocator(0x100000);
+# What each of them does.
+fn speaker(k) {
+    var wrong = 0;
+    var i = 0;
+    while (i < 40) {
+        var got = EMPTY;
+        if (say(ARENAS[k], 20, &got) != 0) { wrong = wrong + 1; }
+        if (got != SAID) { wrong = wrong + 1; }
+        reset_via(ARENAS[k]);
+        i = i + 1;
+    }
+    WRONG[k] = wrong;
+    return 0;
+}
+assert_eq(alloc_push(ARENAS[0]), 0, "without threads alloc() can be led into an arena");
+alloc_pop();
+var one = thread_create(&speaker, 0);
+var other = thread_create(&speaker, 1);
+assert((one != 0) & (other != 0), "two threads start");
+thread_join(one);
+thread_join(other);
+assert_eq(alloc_push(ARENAS[0]), 0 - 1, "and now it can't any more");
+assert_eq(WRONG[0] + WRONG[1], 0, "every sentence is the same on both");
+var used = alloc_used();
+speaker(0);
+assert_eq(WRONG[0], 0, "and here");
+assert_eq(alloc_used() - used, 0, "and forty of them leave nothing behind");
+
+var rc = assert_summary();
+if (rc > 255) { rc = 255; }
+syscall(SYS_EXIT, rc);

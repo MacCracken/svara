@@ -37,7 +37,13 @@ struct SvFormant { frequency: f64; bandwidth: f64; amplitude: f64; }
 # is refused.
 #must_use
 fn svara_formant_new(frequency, bandwidth, amplitude) {
-    var self = alloc(sizeof(SvFormant));
+    return svara_formant_new_a(default_alloc(), frequency, bandwidth, amplitude);
+}
+
+# formant_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_formant_new_a(al, frequency, bandwidth, amplitude) {
+    var self = alloc_via(al, sizeof(SvFormant));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
     SvFormant_set_frequency(self, frequency);
     SvFormant_set_bandwidth(self, bandwidth);
@@ -73,7 +79,13 @@ struct SvVowelTarget {
 # memory is refused, as every function here that makes a target.
 #must_use
 fn svara_vowel_target_with_bandwidths(f1, f2, f3, f4, f5, b1, b2, b3, b4, b5) {
-    var dst = alloc(sizeof(SvVowelTarget));
+    return svara_vowel_target_with_bandwidths_a(default_alloc(), f1, f2, f3, f4, f5, b1, b2, b3, b4, b5);
+}
+
+# vowel_target_with_bandwidths_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vowel_target_with_bandwidths_a(al, f1, f2, f3, f4, f5, b1, b2, b3, b4, b5) {
+    var dst = alloc_via(al, sizeof(SvVowelTarget));
     if (dst == 0) { return SVARA_ERR_COMPUTATION; }
     return svara_vowel_target_set(dst, f1, f2, f3, f4, f5, b1, b2, b3, b4, b5);
 }
@@ -99,14 +111,26 @@ fn svara_vowel_target_set(dst, f1, f2, f3, f4, f5, b1, b2, b3, b4, b5) {
 # new -- frequencies with default bandwidths [60, 80, 100, 120, 140] Hz.
 #must_use
 fn svara_vowel_target_new(f1, f2, f3, f4, f5) {
-    return svara_vowel_target_with_bandwidths(f1, f2, f3, f4, f5,
+    return svara_vowel_target_new_a(default_alloc(), f1, f2, f3, f4, f5);
+}
+
+# vowel_target_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vowel_target_new_a(al, f1, f2, f3, f4, f5) {
+    return svara_vowel_target_with_bandwidths_a(al, f1, f2, f3, f4, f5,
       f64_from(60), f64_from(80), f64_from(100), f64_from(120), f64_from(140));
 }
 
 # from_vowel -- Hillenbrand et al. (1995) male averages, per-vowel bandwidths.
 #must_use
 fn svara_vowel_target_from_vowel(vowel) {
-    var dst = alloc(sizeof(SvVowelTarget));
+    return svara_vowel_target_from_vowel_a(default_alloc(), vowel);
+}
+
+# vowel_target_from_vowel_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vowel_target_from_vowel_a(al, vowel) {
+    var dst = alloc_via(al, sizeof(SvVowelTarget));
     if (dst == 0) { return SVARA_ERR_COMPUTATION; }
     return svara_vowel_target_from_vowel_into(vowel, dst);
 }
@@ -170,8 +194,14 @@ fn svara_vowel_target_from_vowel_into(vowel, dst) {
 # SVARA_ERR_COMPUTATION when it is refused, or for a target that was.
 #must_use
 fn svara_vowel_target_to_formants(self) {
+    return svara_vowel_target_to_formants_a(default_alloc(), self);
+}
+
+# vowel_target_to_formants_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vowel_target_to_formants_a(al, self) {
     if (svara_is_refused(self) == 1) { return SVARA_ERR_COMPUTATION; }
-    var out = svara_formant_scratch_vec();
+    var out = svara_formant_scratch_vec_a(al);
     if (svara_is_err(out) == 1) { return out; }
     svara_vowel_target_to_formants_into(self, out);
     return out;
@@ -209,11 +239,17 @@ fn svara_vowel_target_to_formants_into(self, out) {
 # SVARA_ERR_COMPUTATION when any of the six is refused.
 #must_use
 fn svara_formant_scratch_vec() {
-    var v = vec_new();
+    return svara_formant_scratch_vec_a(default_alloc());
+}
+
+# formant_scratch_vec_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_formant_scratch_vec_a(al) {
+    var v = vec_new_a(al);
     if (v == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < SVARA_VOWEL_FORMANT_COUNT) {
-        var f = svara_formant_new(0, 0, 0);
+        var f = svara_formant_new_a(al, 0, 0, 0);
         if (svara_is_err(f) == 1) { return f; }
         vec_push(v, f);
         i = i + 1;
@@ -256,7 +292,13 @@ fn svara_vowel_target_interpolate_into(from, to, t, out) {
 # interpolate -- linear blend of two targets; t clamped to [0, 1].
 #must_use
 fn svara_vowel_target_interpolate(from, to, t) {
-    var r = alloc(sizeof(SvVowelTarget));
+    return svara_vowel_target_interpolate_a(default_alloc(), from, to, t);
+}
+
+# vowel_target_interpolate_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vowel_target_interpolate_a(al, from, to, t) {
+    var r = alloc_via(al, sizeof(SvVowelTarget));
     if (r == 0) { return SVARA_ERR_COMPUTATION; }
     svara_vowel_target_interpolate_into(from, to, t, r);
     return r;
@@ -370,9 +412,15 @@ fn svara_formant_bank_slot(self, i) {
 # three blocks is refused.
 #must_use
 fn svara_formant_bank_new(formants, sample_rate) {
-    var self = alloc(sizeof(SvFormantBank));
-    var slot = alloc(SVARA_MAX_FORMANTS * SV_FSLOT_BYTES);
-    var trig = alloc(SVARA_MAX_FORMANTS * 64);
+    return svara_formant_bank_new_a(default_alloc(), formants, sample_rate);
+}
+
+# formant_bank_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_formant_bank_new_a(al, formants, sample_rate) {
+    var self = alloc_via(al, sizeof(SvFormantBank));
+    var slot = alloc_via(al, SVARA_MAX_FORMANTS * SV_FSLOT_BYTES);
+    var trig = alloc_via(al, SVARA_MAX_FORMANTS * 64);
     if ((self == 0) | (slot == 0) | (trig == 0)) { return SVARA_ERR_COMPUTATION; }
     svara_formant_zero_buf(slot, SVARA_MAX_FORMANTS * SV_FSLOT_BYTES / 8);
     SvFormantBank_set_slot(self, slot);
@@ -513,7 +561,13 @@ const SV_DC_Y_PREV = offsetof(SvDcBlocker, y_prev);
 # SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_dc_blocker_new(sample_rate) {
-    var self = alloc(sizeof(SvDcBlocker));
+    return svara_dc_blocker_new_a(default_alloc(), sample_rate);
+}
+
+# dc_blocker_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_dc_blocker_new_a(al, sample_rate) {
+    var self = alloc_via(al, sizeof(SvDcBlocker));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
     # alpha = 1 - (TAU * 20 / sample_rate)
     SvDcBlocker_set_alpha(self, f64_sub(F64_ONE, f64_div(f64_mul(F64_TAU, f64_from(20)), sample_rate)));
@@ -654,14 +708,20 @@ fn svara_formant_validate_target(target, sample_rate) {
 # SVARA_ERR_COMPUTATION for refused memory, its own or that of `formants`.
 #must_use
 fn svara_formant_filter_new(formants, sample_rate) {
+    return svara_formant_filter_new_a(default_alloc(), formants, sample_rate);
+}
+
+# formant_filter_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_formant_filter_new_a(al, formants, sample_rate) {
     if (svara_is_refused(formants) == 1) { return SVARA_ERR_COMPUTATION; }
     var v = svara_formant_validate(formants, sample_rate);
     if (svara_is_err(v) == 1) { return v; }
-    var self = alloc(sizeof(SvFormantFilter));
+    var self = alloc_via(al, sizeof(SvFormantFilter));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
-    var bank = svara_formant_bank_new(formants, sample_rate);
+    var bank = svara_formant_bank_new_a(al, formants, sample_rate);
     if (svara_is_err(bank) == 1) { return bank; }
-    var dc = svara_dc_blocker_new(sample_rate);
+    var dc = svara_dc_blocker_new_a(al, sample_rate);
     if (svara_is_err(dc) == 1) { return dc; }
     SvFormantFilter_set_bank(self, bank);
     SvFormantFilter_set_dc(self, dc);

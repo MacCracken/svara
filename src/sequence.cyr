@@ -49,7 +49,13 @@ fn svara_phoneme_event_new_a(a, phoneme, duration, stress) {
 # phoneme_event_with_tone -- as phoneme_event_new, with a lexical tone.
 #must_use
 fn svara_phoneme_event_with_tone(phoneme, duration, stress, tone) {
-    var e = svara_phoneme_event_new(phoneme, duration, stress);
+    return svara_phoneme_event_with_tone_a(default_alloc(), phoneme, duration, stress, tone);
+}
+
+# phoneme_event_with_tone_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_phoneme_event_with_tone_a(al, phoneme, duration, stress, tone) {
+    var e = svara_phoneme_event_new_a(al, phoneme, duration, stress);
     if (e == 0) { return 0; }
     SvPhonemeEvent_set_tone(e, tone);
     return e;
@@ -73,8 +79,14 @@ fn svara_phoneme_event_is_valid(e) {
 # changes nothing there. 0 when it is refused, or `e` was.
 #must_use
 fn svara_phoneme_event_copy(e) {
+    return svara_phoneme_event_copy_a(default_alloc(), e);
+}
+
+# phoneme_event_copy_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_phoneme_event_copy_a(al, e) {
     if (e == 0) { return 0; }
-    var c = alloc(sizeof(SvPhonemeEvent));
+    var c = alloc_via(al, sizeof(SvPhonemeEvent));
     if (c == 0) { return 0; }
     SvPhonemeEvent_set_phoneme(c, SvPhonemeEvent_phoneme(e));
     SvPhonemeEvent_set_duration(c, SvPhonemeEvent_duration(e));
@@ -87,12 +99,18 @@ fn svara_phoneme_event_copy(e) {
 # SVARA_ERR_COMPUTATION when any of it is refused.
 #must_use
 fn svara_phoneme_events_copy(events) {
+    return svara_phoneme_events_copy_a(default_alloc(), events);
+}
+
+# phoneme_events_copy_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_phoneme_events_copy_a(al, events) {
     var n = vec_len(events);
-    var c = vec_with_capacity(n);
+    var c = vec_with_capacity_a(al, n);
     if (c == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < n) {
-        var e = svara_phoneme_event_copy(vec_get(events, i));
+        var e = svara_phoneme_event_copy_a(al, vec_get(events, i));
         if (e == 0) { return SVARA_ERR_COMPUTATION; }
         vec_push(c, e);
         i = i + 1;
@@ -112,8 +130,15 @@ struct SvPhonemeSequence {
 # SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_sequence_new() {
-    var s = alloc(sizeof(SvPhonemeSequence));
-    var events = vec_new();
+    return svara_sequence_new_a(default_alloc());
+}
+
+# sequence_new_a -- as above, from the Allocator `al` (ADR-0021). A sequence is what its JSON
+# document says and no more, so it doesn't keep `al`: push to it with svara_sequence_push_a.
+#must_use
+fn svara_sequence_new_a(al) {
+    var s = alloc_via(al, sizeof(SvPhonemeSequence));
+    var events = vec_new_a(al);
     if ((s == 0) | (events == 0)) { return SVARA_ERR_COMPUTATION; }
     SvPhonemeSequence_set_events(s, events);
     SvPhonemeSequence_set_transition_window(s, 0.05);
@@ -145,9 +170,15 @@ fn svara_sequence_transition_window(s) { return SvPhonemeSequence_transition_win
 # refused, or `event` was (0): so an event can be made in the call. Through 3.15.0 it
 # answered nothing.
 fn svara_sequence_push(s, event) {
-    var e = svara_phoneme_event_copy(event);
+    return svara_sequence_push_a(default_alloc(), s, event);
+}
+
+# sequence_push_a -- as above, with the copy and its place from the Allocator `al`, the one
+# the sequence came from (ADR-0021).
+fn svara_sequence_push_a(al, s, event) {
+    var e = svara_phoneme_event_copy_a(al, event);
     if (e == 0) { return SVARA_ERR_COMPUTATION; }
-    return svara_vec_append(SvPhonemeSequence_events(s), e);
+    return svara_vec_append_a(al, SvPhonemeSequence_events(s), e);
 }
 # number of events.
 #must_use
@@ -178,8 +209,14 @@ fn svara_sequence_total_duration(s) {
 # SVARA_ERR_COMPUTATION when it is refused, or `v` was.
 #must_use
 fn svara_seq_voice_clone(v) {
+    return svara_seq_voice_clone_a(default_alloc(), v);
+}
+
+# seq_voice_clone_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_seq_voice_clone_a(al, v) {
     if (svara_is_refused(v) == 1) { return SVARA_ERR_COMPUTATION; }
-    var dst = alloc(sizeof(SvVoiceProfile));
+    var dst = alloc_via(al, sizeof(SvVoiceProfile));
     if (dst == 0) { return SVARA_ERR_COMPUTATION; }
     return svara_voice_copy_into(v, dst);
 }
@@ -645,7 +682,14 @@ struct SvStream {
 # svara_stream_begin returns, or SVARA_ERR_COMPUTATION when its own memory is refused.
 #must_use
 fn svara_stream_new(seq, voice, ctx, speed) {
-    var self = alloc(sizeof(SvStream));
+    return svara_stream_new_a(default_alloc(), seq, voice, ctx, speed);
+}
+
+# stream_new_a -- as above, from the Allocator `al` (ADR-0021). What the context takes for the
+# stream comes from the context's own.
+#must_use
+fn svara_stream_new_a(al, seq, voice, ctx, speed) {
+    var self = alloc_via(al, sizeof(SvStream));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
     var e = svara_stream_begin(self, seq, voice, ctx, speed);
     if (svara_is_err(e) == 1) { return e; }
@@ -727,15 +771,16 @@ fn svara_stream_begin(self, seq, voice, ctx, speed) {
 # what each phoneme and tone wants of its own. SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION.
 #must_use
 fn svara_stream_room(self) {
+    var al = SvSynthCtx_al(SvStream_ctx(self));
     var ctx = SvStream_ctx(self);
     var voice = SvStream_voice(self);
     if (SvSynthCtx_seq_voice(ctx) == 0) {
-        var sv = alloc(sizeof(SvVoiceProfile));
+        var sv = alloc_via(al, sizeof(SvVoiceProfile));
         if (sv == 0) { return SVARA_ERR_COMPUTATION; }
         SvSynthCtx_set_seq_voice(ctx, sv);
     }
     if (SvSynthCtx_seq_nasal(ctx) == 0) {
-        var snas = alloc(sizeof(SvNasalization));
+        var snas = alloc_via(al, sizeof(SvNasalization));
         if (snas == 0) { return SVARA_ERR_COMPUTATION; }
         SvSynthCtx_set_seq_nasal(ctx, snas);
     }
@@ -852,9 +897,10 @@ fn svara_seq_stream_at(seq, voice, ctx, speed, sink, user, may_stop) {
 # context without one yet when `need` is 0.
 #must_use
 fn svara_seq_xf_room(ctx, p, need) {
+    var al = SvSynthCtx_al(ctx);
     var xf = SvSynthCtx_xf_buf(ctx);
     if (SvSynthCtx_xf_cap(ctx) >= need) { return xf; }
-    var grown = svara_alloc_samples(need);
+    var grown = svara_alloc_samples_a(al, need);
     if (grown == 0) { return 0; }
     var i = 0;
     while (i < p) { store64(grown + i * 8, load64(xf + i * 8)); i = i + 1; }

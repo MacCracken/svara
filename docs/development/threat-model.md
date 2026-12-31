@@ -80,8 +80,12 @@ NaN. The claim was written for the Rust and inherited without being re-tested.
   render (3.15.1, [ADR-0020](../adr/0020-a-refused-allocation-is-an-error.md)). Through
   3.15.0 most ended the process at the null page, and 4 of the 33 requests of
   `svara_synthctx_new` gave a context that looked whole. `tests/allocrefused.tcyr` refuses
-  10,028 requests and gets 10,028 errors. A caller that does not look at the answer still
-  faults.
+  thousands of requests and gets an error for each. A caller that does not look at the
+  answer still faults.
+- An object that takes memory later takes it from the Allocator it was made with
+  (3.15.2, [ADR-0021](../adr/0021-constructors-take-an-allocator.md)), so nothing of a
+  context points into an arena other than its own. `tests/allocator.tcyr` runs every form
+  with `_a` out of memory full of stale bytes and finds nothing taken from `alloc`.
 - Where a refused allocation would have produced a plausible number, the process
   ends instead (`svara_alloc_refused`, 3.6.3): the measures of a spectrum and
   `svara_prosody_f0_at`.

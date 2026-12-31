@@ -244,8 +244,19 @@ bank going from 10.5 to 3.2 ns per filter with `f64v256_*` in structure-of-array
 `simd_has_avx2()`-guarded with a scalar fallback byte-identical to today,
 `benches/history.csv` records before and after, and non-AVX2 hosts do not regress.
 
+### naad's parts from naad
+
+- [ ] **Drop svara's copies of three naad constructors** when the pin of naad moves to 2.3.9
+  or later, which takes an Allocator itself: `noise_new_a`, `modulation_lfo_new_a` and
+  `filter_biquad_new_a` in place of `_svara_noise_new_a`, `_svara_lfo_new_a` and
+  `_svara_biquad_new_a`, and the first two groups of `tests/allocator.tcyr` with them
+  ([ADR-0021](../adr/0021-constructors-take-an-allocator.md)).
+
 ### Asked for by other repositories
 
+- [ ] **An Allocator for what renders without a context**, and for trajectories, contours,
+  spectra and saved states. What makes an object takes one since 3.15.2. Waits for somebody
+  who needs these beside threads.
 - [ ] **A bundle with the phonemes only.** shabdakosh uses just the `SVARA_PH_*` numbers
   and the phoneme classes, and carries the whole synthesis bundle for them. Waits for
   shabdakosh and its consumers to want smaller programs.

@@ -67,9 +67,16 @@ fn svara_pool_restore(st, voice) {
 # new -- pool for a voice + sample rate. Returns ptr or neg error.
 #must_use
 fn svara_pool_new(voice, sample_rate) {
-    var ctx = svara_synthctx_new(voice, sample_rate);
+    return svara_pool_new_a(default_alloc(), voice, sample_rate);
+}
+
+# pool_new_a -- as above, from the Allocator `al`, which also gives what its renders return
+# (ADR-0021).
+#must_use
+fn svara_pool_new_a(al, voice, sample_rate) {
+    var ctx = svara_synthctx_new_a(al, voice, sample_rate);
     if (svara_is_err(ctx) == 1) { return ctx; }
-    var p = alloc(sizeof(SvSynthesisPool));
+    var p = alloc_via(al, sizeof(SvSynthesisPool));
     if (p == 0) { return SVARA_ERR_COMPUTATION; }
     SvSynthesisPool_set_ctx(p, ctx);
     SvSynthesisPool_set_render_count(p, 0);
@@ -80,7 +87,13 @@ fn svara_pool_new(voice, sample_rate) {
 # with_capacity -- pre-warm the buffer for phonemes up to max_duration seconds.
 #must_use
 fn svara_pool_with_capacity(voice, sample_rate, max_duration) {
-    var p = svara_pool_new(voice, sample_rate);
+    return svara_pool_with_capacity_a(default_alloc(), voice, sample_rate, max_duration);
+}
+
+# pool_with_capacity_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_pool_with_capacity_a(al, voice, sample_rate, max_duration) {
+    var p = svara_pool_new_a(al, voice, sample_rate);
     if (svara_is_err(p) == 1) { return p; }
     var warm = svara_count_from_f64(f64_mul(max_duration, sample_rate));   # saturating, see error.cyr
     if (warm > 0) {
@@ -126,25 +139,26 @@ fn svara_pool_render(p, phoneme, voice, duration) {
 # SVARA_ERR_INVALID_DURATION if the two vecs differ in length.
 #must_use
 fn svara_pool_render_batch(p, phonemes, durations, voice) {
+    var al = SvSynthCtx_al(SvSynthesisPool_ctx(p));
     var ctx = SvSynthesisPool_ctx(p);
     var np = vec_len(phonemes);
     # Rust takes (phoneme, duration) pairs, so the lengths cannot differ there.
     if (vec_len(durations) != np) { return SVARA_ERR_INVALID_DURATION; }
     var acc[24];
-    var ai = svara_samples_acc_init(&acc, svara_pool_batch_expect(ctx, phonemes, durations, voice));
+    var ai = svara_samples_acc_init_a(al, &acc, svara_pool_batch_expect(ctx, phonemes, durations, voice));
     if (ai < 0) { return ai; }
     var i = 0;
     while (i < np) {
         var n = svara_synthctx_synthesize(ctx, vec_get(phonemes, i), voice, vec_get(durations, i), 0);
         if (svara_is_err(n) == 1) { return n; }
         # SVARA_ERR_COMPUTATION past SV_MAX_SAMPLES, the most a vec holds.
-        var ae = svara_samples_acc_append(&acc, svara_synthctx_buffer(ctx), n);
+        var ae = svara_samples_acc_append_a(al, &acc, svara_synthctx_buffer(ctx), n);
         if (ae < 0) { return ae; }
         SvSynthesisPool_set_render_count(p, SvSynthesisPool_render_count(p) + 1);
         if (n > SvSynthesisPool_peak_samples(p)) { SvSynthesisPool_set_peak_samples(p, n); }
         i = i + 1;
     }
-    return svara_samples_acc_vec(&acc);
+    return svara_samples_acc_vec_a(al, &acc);
 }
 
 # pool_batch_expect -- the samples svara_pool_render_batch will output, so it can

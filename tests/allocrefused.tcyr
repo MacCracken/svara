@@ -197,11 +197,11 @@ assert_eq(N_SM >= 1, 1, "svara_smooth_new allocates");
 # last, so naad's requests are the last N_NAAD_G of the constructor.
 assert_eq(N_G > N_NAAD_G, 1, "glottal_new allocates more than its two naad handles");
 # The voice wrappers and restore call glottal_new and then only setters, so
-# naad's requests are still the last N_NAAD_G of each. The effort form first
-# builds its EffortParams.
+# naad's requests are still the last N_NAAD_G of each. The effort form works out its
+# EffortParams on the stack since 3.15.2, and through 3.15.1 allocated them first.
 assert_eq(N_EP >= 1, 1, "effort_params allocates");
 assert_eq(N_V, N_G, "create_glottal_source allocates only inside glottal_new");
-assert_eq(N_VE, N_EP + N_G, "create_glottal_source_with_effort allocates its params, then glottal_new");
+assert_eq(N_VE, N_G, "create_glottal_source_with_effort allocates only inside glottal_new");
 assert_eq(N_R, N_G, "glottal_restore allocates only inside glottal_new");
 # The tract ends: nasal-coupling smooth, notch, bandpass, gain smooth.
 assert_eq(N_T > N_SM + N_BQ + N_BQ + N_SM, 1, "tract_new allocates more than its tail");

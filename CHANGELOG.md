@@ -5,6 +5,75 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.15.2] - 2026-12-31 — sentences in the memory of the caller
+
+What makes an object takes an `Allocator`, so the memory of a sentence can come back, also in a
+program that has started threads. That closes the issue kiran filed. **No sample changes**, nothing is
+renamed or takes other arguments, and the pins and the consumer floor (cyrius 6.7.23) are 3.15.0's.
+**2,873 assertions / 31 suites.**
+
+### Added
+
+- **`..._a(al, ...)` beside whatever makes an object**
+  ([ADR-0021](docs/adr/0021-constructors-take-an-allocator.md),
+  [issue](docs/development/issues/archived/2026-12-31-constructors-that-take-an-allocator.md)). All it
+  needs comes from the Allocator `al`, then and later, and comes back when that is reset. `alloc()` keeps
+  everything until the program ends, and `alloc_push`, which can lead it elsewhere, refuses for good once
+  a thread has started: each sentence of a figure in kiran then left 395 kB behind. The names without
+  `_a` pass `default_alloc()`.
+  - voices: `svara_voice_new_male_a`, `svara_voice_new_female_a`, `svara_voice_new_child_a`,
+    `svara_voice_default_a`, `svara_seq_voice_clone_a`, `svara_effort_params_a`,
+    `svara_voice_create_glottal_source_a`, `svara_voice_create_glottal_source_with_effort_a`,
+    `svara_voice_apply_formant_scale_a`, `svara_voice_apply_formant_scale_with_effort_a`
+  - sequences: `svara_sequence_new_a`, `svara_sequence_push_a`, `svara_phoneme_event_with_tone_a`,
+    `svara_phoneme_event_copy_a`, `svara_phoneme_events_copy_a`
+  - rendering: `svara_synthctx_new_a`, `svara_stream_new_a`, `svara_pool_new_a`,
+    `svara_pool_with_capacity_a`, `svara_batch_new_a`, `svara_render_progress_new_a`,
+    `svara_render_output_new_a`
+  - phonemes: `svara_phoneme_formants_a`, `svara_vot_for_plosive_a`, `svara_nasalization_for_nasal_a`,
+    `svara_detect_nasalization_a`
+  - parts: `svara_glottal_new_a`, `svara_tract_new_a`, `svara_formant_filter_new_a`,
+    `svara_formant_bank_new_a`, `svara_dc_blocker_new_a`, `svara_formant_new_a`,
+    `svara_formant_scratch_vec_a`, `svara_vowel_target_new_a`, `svara_vowel_target_with_bandwidths_a`,
+    `svara_vowel_target_from_vowel_a`, `svara_vowel_target_interpolate_a`,
+    `svara_vowel_target_to_formants_a`, `svara_rng_new_a`, `svara_smooth_new_a`,
+    `svara_smooth_with_time_a`
+  - helpers: `svara_alloc_samples_a`, `svara_vec_empty_a`, `svara_vec_append_a`, `svara_vec_copy_a`,
+    `svara_vec_adopt_a`, `svara_samples_acc_init_a`, `svara_samples_acc_append_a`,
+    `svara_samples_acc_vec_a`
+- **A source, a tract, a context and a batch renderer keep their Allocator** in a new last field, `al`.
+  `svara_synthctx_prepare`, `svara_seq_xf_room`, a reset to another rate, a pool's and a batch's output
+  take from it. `svara_own_al(al)` is `default_alloc()` for 0, which is what an object holds whose fields a
+  consumer wrote.
+- `svara_effort_params_into(effort, p)` writes the parameters into memory of the caller's.
+- `tests/allocator.tcyr`, 1,112 assertions. It says sentences as kiran does, streams, batches and renders
+  each of the 101 phonemes on a context of its own, out of bytes that arrive full of 0x41, while
+  `alloc_used()` stands still: the bits of the names without `_a`. Each request is refused in turn, alone
+  and with all after it. Then two threads say forty sentences each at once, each in an arena of its own.
+
+### Changed
+
+- **svara builds naad's three parts itself**: a source's noise generator and LFO, and a tract's two
+  biquads, because the constructors of naad 2.3.6 only know `alloc()`. The suite holds each to naad's
+  own, word for word. naad 2.3.9 has such forms, and with that pin the copies go.
+- `svara_voice_with_effort`, `svara_voice_create_glottal_source_with_effort` and
+  `svara_voice_apply_formant_scale_with_effort` work out the effort on the stack. They kept 64 bytes of
+  the heap a call.
+
+### Verified
+
+- `scripts/sweep/compare.py 3.15.1`: of 558,717 values none moved, the JSON is the same byte for byte, and
+  638 hostile cases end as they did.
+- 31 suites on x86_64 and on aarch64 under qemu, and `tests/allocator.tcyr` on Windows under wine.
+  `cyrius fuzz`, `cyrius audit` and `scripts/check-logging.sh` pass, and the build prints no warning.
+- `tests/allocator.tcyr` refuses 10,002 requests. It was tried on 182 copies of svara with one use or
+  check of an Allocator undone in each, and fails on all but seven. Five of those leave out a filter's
+  coefficient that is worked out right after, and two a shortcut for no samples at all, without which the
+  same empty vec comes out.
+- **What still takes `alloc()`**: `svara_phoneme_synthesize` and its siblings, `svara_sequence_render`,
+  `svara_sequence_render_planned`, trajectories, contours, spectra, and everything that saves, restores
+  or writes JSON.
+
 ## [3.15.1] - 2026-12-30 — the pitch that was asked for, and one sound at a time
 
 Three findings of kiran's, a game engine that lets its figures speak with svara. **The sound

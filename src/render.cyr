@@ -19,7 +19,13 @@ struct SvRenderProgress { phoneme_index: i64; total_phonemes: i64; samples_rende
 # SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_render_progress_new(phoneme_index, total_phonemes, samples_rendered) {
-    var p = alloc(sizeof(SvRenderProgress));
+    return svara_render_progress_new_a(default_alloc(), phoneme_index, total_phonemes, samples_rendered);
+}
+
+# render_progress_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_render_progress_new_a(al, phoneme_index, total_phonemes, samples_rendered) {
+    var p = alloc_via(al, sizeof(SvRenderProgress));
     if (p == 0) { return SVARA_ERR_COMPUTATION; }
     SvRenderProgress_set_phoneme_index(p, phoneme_index);
     SvRenderProgress_set_total_phonemes(p, total_phonemes);
@@ -47,8 +53,14 @@ struct SvRenderOutput { samples; progress; }
 # SVARA_ERR_COMPUTATION when it is refused, or one of the two was.
 #must_use
 fn svara_render_output_new(samples, progress) {
+    return svara_render_output_new_a(default_alloc(), samples, progress);
+}
+
+# render_output_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_render_output_new_a(al, samples, progress) {
     if ((svara_is_err(samples) == 1) | (svara_is_err(progress) == 1)) { return SVARA_ERR_COMPUTATION; }
-    var o = alloc(sizeof(SvRenderOutput));
+    var o = alloc_via(al, sizeof(SvRenderOutput));
     if (o == 0) { return SVARA_ERR_COMPUTATION; }
     SvRenderOutput_set_samples(o, samples);
     SvRenderOutput_set_progress(o, progress);
@@ -161,18 +173,26 @@ fn svara_batch_restore(st, voice) {
 
 # BatchRenderer -- phoneme queue + reusable context + cloned voice.
 #derive(accessors)
-struct SvBatchRenderer { events; ctx; voice; sample_rate; }
+struct SvBatchRenderer { events; ctx; voice; sample_rate; al; }
 
 # batch_new -- an empty batch renderer for a clone of `voice`. Returns the renderer, or a neg
 # error if no synthesis context can be built at `sample_rate`, or its memory is refused.
 #must_use
 fn svara_batch_new(voice, sample_rate) {
-    var ctx = svara_synthctx_new(voice, sample_rate);
+    return svara_batch_new_a(default_alloc(), voice, sample_rate);
+}
+
+# batch_new_a -- as above, from the Allocator `al`, which also gives the events it is told and
+# what it renders (ADR-0021).
+#must_use
+fn svara_batch_new_a(al, voice, sample_rate) {
+    var ctx = svara_synthctx_new_a(al, voice, sample_rate);
     if (svara_is_err(ctx) == 1) { return ctx; }
-    var r = alloc(sizeof(SvBatchRenderer));
-    var events = vec_new();
-    var own = svara_seq_voice_clone(voice);
+    var r = alloc_via(al, sizeof(SvBatchRenderer));
+    var events = vec_new_a(al);
+    var own = svara_seq_voice_clone_a(al, voice);
     if ((r == 0) | (events == 0) | (svara_is_err(own) == 1)) { return SVARA_ERR_COMPUTATION; }
+    SvBatchRenderer_set_al(r, al);
     SvBatchRenderer_set_events(r, events);
     SvBatchRenderer_set_ctx(r, ctx);
     SvBatchRenderer_set_voice(r, own);
@@ -183,13 +203,15 @@ fn svara_batch_new(voice, sample_rate) {
 # push -- queue one phoneme event (phoneme, duration, stress) for batch render.
 # SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION with the queue as it was when the event is refused.
 fn svara_batch_push(r, phoneme, duration, stress) {
-    var e = svara_phoneme_event_new(phoneme, duration, stress);
+    var al = SvBatchRenderer_al(r);
+    var e = svara_phoneme_event_new_a(al, phoneme, duration, stress);
     if (e == 0) { return SVARA_ERR_COMPUTATION; }
-    return svara_vec_append(SvBatchRenderer_events(r), e);
+    return svara_vec_append_a(al, SvBatchRenderer_events(r), e);
 }
 # extend -- append a vec of pre-built phoneme events to the batch queue: all of them, or
 # none and SVARA_ERR_COMPUTATION when any is refused.
 fn svara_batch_extend(r, events) {
+    var al = SvBatchRenderer_al(r);
     # Copies, as Rust's extend_from_slice does, and counts first: extending a
     # renderer from its own queue used to loop until the vec hit its cap.
     var dst = SvBatchRenderer_events(r);
@@ -197,9 +219,9 @@ fn svara_batch_extend(r, events) {
     var n = vec_len(events);
     var i = 0;
     while (i < n) {
-        var c = svara_phoneme_event_copy(vec_get(events, i));
+        var c = svara_phoneme_event_copy_a(al, vec_get(events, i));
         if (c == 0) { vec_truncate(dst, had); return SVARA_ERR_COMPUTATION; }
-        if (svara_is_err(svara_vec_append(dst, c)) == 1) { vec_truncate(dst, had); return SVARA_ERR_COMPUTATION; }
+        if (svara_is_err(svara_vec_append_a(al, dst, c)) == 1) { vec_truncate(dst, had); return SVARA_ERR_COMPUTATION; }
         i = i + 1;
     }
     return SVARA_ERR_NONE;
@@ -207,7 +229,8 @@ fn svara_batch_extend(r, events) {
 # clear -- drop all queued events (reuse the renderer for a fresh utterance). Without
 # memory for a new queue the one it has is emptied.
 fn svara_batch_clear(r) {
-    var v = vec_new();
+    var al = SvBatchRenderer_al(r);
+    var v = vec_new_a(al);
     if (v == 0) { vec_truncate(SvBatchRenderer_events(r), 0); return 0; }
     SvBatchRenderer_set_events(r, v);
     return 0;
@@ -227,17 +250,18 @@ fn svara_batch_is_empty(r) {
 # The callback's own return value is ignored.
 #must_use
 fn svara_batch_render_with_progress(r, cb, user) {
+    var al = SvBatchRenderer_al(r);
     var events = SvBatchRenderer_events(r);
     var total = vec_len(events);
     var voice = SvBatchRenderer_voice(r);
     var ctx = SvBatchRenderer_ctx(r);
     var f0 = SvVoiceProfile_base_f0(voice);
 
-    var pl = vec_with_capacity(total);
+    var pl = vec_with_capacity_a(al, total);
     if (pl == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < total) { vec_push(pl, SvPhonemeEvent_phoneme(vec_get(events, i))); i = i + 1; }
-    var nasals = svara_detect_nasalization(pl);
+    var nasals = svara_detect_nasalization_a(al, pl);
     if (svara_is_err(nasals) == 1) { return nasals; }
 
     # The output is sized once from the plan and one voice copy serves every event
@@ -261,9 +285,9 @@ fn svara_batch_render_with_progress(r, cb, user) {
         }
     }
     var acc[24];
-    var ai = svara_samples_acc_init(&acc, expect);
+    var ai = svara_samples_acc_init_a(al, &acc, expect);
     if (ai < 0) { return ai; }
-    var ev = alloc(sizeof(SvVoiceProfile));
+    var ev = alloc_via(al, sizeof(SvVoiceProfile));
     if (ev == 0) { return SVARA_ERR_COMPUTATION; }
 
     i = 0;
@@ -275,19 +299,20 @@ fn svara_batch_render_with_progress(r, cb, user) {
           vec_get(nasals, i), SvPhonemeEvent_tone(e));
         if (svara_is_err(n) == 1) { return n; }
         # SVARA_ERR_COMPUTATION past SV_MAX_SAMPLES, the most a vec holds.
-        var ae = svara_samples_acc_append(&acc, svara_synthctx_buffer(ctx), n);
+        var ae = svara_samples_acc_append_a(al, &acc, svara_synthctx_buffer(ctx), n);
         if (ae < 0) { return ae; }
         if (cb != 0) {
             # Rust's callback returns (), so what this one returns is ignored: it
             # cannot fail or cancel the render.
-            var pr = svara_render_progress_new(i + 1, total, svara_samples_acc_len(&acc));
+            var pr = svara_render_progress_new_a(al, i + 1, total, svara_samples_acc_len(&acc));
             if (svara_is_err(pr) == 1) { return pr; }
             var cbr = callptr(cb, user, pr);
         }
         i = i + 1;
     }
     var done = svara_samples_acc_len(&acc);
-    return svara_render_output_new(svara_samples_acc_vec(&acc), svara_render_progress_new(total, total, done));
+    return svara_render_output_new_a(al, svara_samples_acc_vec_a(al, &acc),
+      svara_render_progress_new_a(al, total, total, done));
 }
 
 # render_all -- render synchronously, no progress callback.

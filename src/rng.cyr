@@ -58,7 +58,13 @@ fn svara_rng_next_u32(self) {
 # SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_rng_new(seed) {
-    var self = alloc(sizeof(SvRng));
+    return svara_rng_new_a(default_alloc(), seed);
+}
+
+# rng_new_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_rng_new_a(al, seed) {
+    var self = alloc_via(al, sizeof(SvRng));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
     svara_rng_reseed(self, seed);
     return self;

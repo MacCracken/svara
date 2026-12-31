@@ -16,7 +16,8 @@ The attack surface, and what is and is not mitigated, is
 
 | Version | Supported | Notes |
 |---|---|---|
-| **3.15.1** | ✅ Yes | current; refused memory is an error and no longer the end of the process, below. Changes every voice with a vibrato, which now has the pitch it was asked for ([ADR-0018](docs/adr/0018-the-vibrato-moves-by-whole-periods.md)), and every diphthong on a context ([ADR-0019](docs/adr/0019-a-glide-on-a-context-moves-every-64-samples.md)). Needs what 3.15.0 needs |
+| **3.15.2** | ✅ Yes | current; a program with threads can take back the memory of what it made ([ADR-0021](docs/adr/0021-constructors-take-an-allocator.md)). Changes no output. Needs what 3.15.0 needs |
+| 3.15.1 | ✅ Yes | refused memory is an error and no longer the end of the process, below. Changes every voice with a vibrato, which now has the pitch it was asked for ([ADR-0018](docs/adr/0018-the-vibrato-moves-by-whole-periods.md)), and every diphthong on a context ([ADR-0019](docs/adr/0019-a-glide-on-a-context-moves-every-64-samples.md)). Needs what 3.15.0 needs |
 | 3.15.0 | ✅ Yes | needs cyrius 6.7.23 or later, with hisab 3.6.0, naad 2.3.6 and goonj 2.4.0. Its scratch no longer lies in memory that the caller takes back, below |
 | 3.14.0 | ✅ Yes | for a program that never takes back memory behind `alloc`, below; changes plosives and trills rendered through the context (the stream, pool, batch render and `svara_synthctx_synthesize`), which now match the free path's ([ADR-0017](docs/adr/0017-one-plosive-and-one-trill-for-both-paths.md)) |
 | 3.13.0 | ✅ Yes | changes toned events in `sequence_render`, the stream and the batch render, which now voice their tone; untoned output is unchanged ([ADR-0016](docs/adr/0016-honour-tone-in-every-sequence-render.md)) |

@@ -12,7 +12,7 @@ compiles into *your* binary. Add it to your `cyrius.cyml`:
 ```toml
 [deps.svara]
 git = "https://github.com/MacCracken/svara.git"
-tag = "3.15.1"
+tag = "3.15.2"
 modules = ["dist/svara.cyr"]
 ```
 
@@ -260,10 +260,33 @@ if (svara_stream_passed(st) < wanted) {
 To render single phonemes on a context without allocating, call `svara_synthctx_prepare`
 for each beforehand, with its voice, its length in samples and its tone.
 
-⚠ **Keep a context out of an arena that you reset.** A context takes memory when it
-first needs a filter, a longer buffer or another number of formants, from whatever
-serves `alloc` at that moment. If that is an arena (`alloc_push`, cyrius 6.7.19), the
-context points into it after the arena is reset, and its next render can write over what
+### Memory that comes back
+
+Since 3.15.2 whatever makes an object has a form that takes the Allocator first
+([ADR-0021](../adr/0021-constructors-take-an-allocator.md)). A game gives each sentence an
+arena, and takes the arena back when the sentence is over, also in a program with threads:
+
+```
+var al = arena_allocator_growable(1 << 19);          # once
+var voice = svara_voice_with_f0(svara_voice_new_female_a(al), 200.0);
+var seq = svara_sequence_new_a(al);
+svara_sequence_push_a(al, seq, svara_phoneme_event_new_a(al, SVARA_PH_VOWEL_A, 0.15, SVARA_STRESS_PRIMARY));
+var ctx = svara_synthctx_new_a(al, voice, sr);
+var st = svara_stream_new_a(al, seq, voice, ctx, 1.0);
+if (svara_is_err(st) == 1) { return st; }            # also when the arena has nothing left
+# ... svara_stream_next until it is over ...
+reset_via(al);                                       # voice, sequence, context and stream are gone
+```
+
+- What the context, its source and its tract take later comes from the same Allocator.
+- A sequence doesn't keep one, so push to it with `svara_sequence_push_a`.
+- `svara_phoneme_synthesize`, `svara_sequence_render` and `svara_sequence_render_planned`
+  have no such form. Neither have trajectories, contours, spectra, and what saves and restores.
+
+⚠ **Keep a context from `svara_synthctx_new` out of an arena that you reset.** It takes
+memory when it first needs a filter, a longer buffer or another number of formants, from
+whatever serves `alloc` at that moment. If that is an arena (`alloc_push`, cyrius 6.7.19),
+the context points into it after the arena is reset, and its next render can write over what
 you have put there since. Close the scope around every call that is given the context:
 `alloc_pop()` before it and `alloc_push(arena)` after. Your sink then runs outside the
 scope too. Rendering every phoneme once beforehand is not enough: a stream also keeps a

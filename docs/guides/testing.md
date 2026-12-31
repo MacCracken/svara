@@ -48,7 +48,7 @@ That is a substring test, not a check that the roadmap says anything.
 
 ## The suites
 
-**30 suites, 1,761 assertions** at 3.15.1. One `.tcyr` per module, plus fourteen that
+**31 suites, 2,873 assertions** at 3.15.2. One `.tcyr` per module, plus fifteen that
 are not module ports:
 
 | Suite | What it is |
@@ -60,6 +60,7 @@ are not module ports:
 | `allocbudget.tcyr` | `_into`-variant equivalence, the per-sample arena budget, a warmed context's zero bytes per phoneme, and since 3.8.3 the bytes each render keeps against 3.8.2's, with its samples compared bit for bit against 3.8.2's code |
 | `scratch.tcyr` | the scratch svara keeps in globals, against a caller's arena that is taken back and a default heap that is reset; run it with any new module-level buffer |
 | `allocrefused.tcyr` | replaces the stdlib `alloc` and refuses each request of every function that makes an object, and of the synthesis of all 101 phonemes, alone and with every later one; a new constructor belongs in its list (`ar_make`). The one test build that warns, `duplicate fn 'alloc'`, on purpose |
+| `allocator.tcyr` | every form that takes an Allocator, against the one without `_a`: the same bits out of memory full of stale bytes, nothing from `alloc`, an error for each request refused, two threads at once; and svara's copies of three naad constructors against naad's. A new form belongs in it |
 | `pitch.tcyr` | the f0 of what is voiced, from one period to the next: against the compiled Rust's figures, against the law at every period start, and in the sound of each render path |
 | `concurrency.tcyr` | threads that share no object render at once, compared bit for bit with renders done alone; needs the `thread` stdlib leaf |
 | `stream.tcyr` | the streaming sequence render, bit for bit against `svara_seq_crossfade` over a second context's segments; at other speeds, with a sink that stops it, and since 3.15.1 one sound at a time |

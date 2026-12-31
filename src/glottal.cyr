@@ -63,6 +63,7 @@ struct SvGlottalSource {
     rng; aspiration_noise; vibrato_lfo;
     tilt_alpha; tilt_alpha_tilt; tilt_alpha_rate;
     tone_n; tone_base; tone_span; tone_pos; tone_xs; tone_ys;
+    al;   # the Allocator it came from, for its tone buffers (ADR-0021)
 }
 
 # The offsets of the SvGlottalSource fields the per-sample code reads and writes (3.8.5).
@@ -144,32 +145,106 @@ fn svara_f0_in_range(f0) {
     return 0;
 }
 
+# ---- naad's parts out of an Allocator (ADR-0021, 3.15.2) -------------------------
+# The constructors of naad 2.3.6, which svara pins, only know alloc(). So svara builds the
+# noise generator, the LFO and, in tract.cyr, the biquad itself: the fields naad sets, in
+# its order, and its refusals. A second copy, until the pin moves to 2.3.9 or later, which
+# has noise_new_a, modulation_lfo_new_a and filter_biquad_new_a. tests/allocator.tcyr holds
+# each to naad's own, word for word. Each returns the object or a negative NAAD_ERR_*,
+# NAAD_ERR_ALLOCATION when `al` has nothing left.
+
+# naad's noise_new.
+#must_use
+fn _svara_noise_new_a(al, noise_type, seed) {
+    var rng = alloc_via(al, 8);
+    if (rng == 0) { return NAAD_ERR_ALLOCATION; }
+    var state = seed;
+    if (state == 0) { state = 1; }
+    store64(rng, state);
+    var octaves = vec_with_capacity_a(al, NOISE_PINK_OCTAVES);
+    if (octaves == 0) { return NAAD_ERR_ALLOCATION; }
+    var sum = 0;
+    var i = 0;
+    while (i < NOISE_PINK_OCTAVES) {
+        var val = 0;
+        if (noise_type == NOISE_PINK) {
+            val = xorshift32_signed_f32(rng);
+            sum = f64_add(sum, val);
+        }
+        vec_push(octaves, val);   # it has the room
+        i = i + 1;
+    }
+    var g = alloc_via(al, sizeof(NoiseGenerator));
+    if (g == 0) { return NAAD_ERR_ALLOCATION; }
+    NoiseGenerator_set_noise_type(g, noise_type);
+    NoiseGenerator_set_rng(g, rng);
+    NoiseGenerator_set_pink_octaves(g, octaves);
+    NoiseGenerator_set_pink_counter(g, 0);
+    NoiseGenerator_set_pink_running_sum(g, sum);
+    NoiseGenerator_set_brown_prev(g, 0);
+    return g;
+}
+
+# naad's modulation_lfo_new.
+#must_use
+fn _svara_lfo_new_a(al, shape, frequency, sample_rate) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if ((f64_lt(frequency, 0) == 1) | (naad_is_finite(frequency) == 0)) { return NAAD_ERR_INVALID_PARAMETER; }
+    if ((shape < MODULATION_LFO_SINE) | (shape > MODULATION_LFO_SAMPLE_AND_HOLD)) {
+        return NAAD_ERR_INVALID_PARAMETER;
+    }
+    var rng = alloc_via(al, 8);
+    if (rng == 0) { return NAAD_ERR_ALLOCATION; }
+    store64(rng, MODULATION_SH_SEED);
+    var first = xorshift32_signed_f32(rng);
+    var l = alloc_via(al, sizeof(Lfo));
+    if (l == 0) { return NAAD_ERR_ALLOCATION; }
+    Lfo_set_shape(l, shape);
+    Lfo_set_frequency(l, frequency);
+    Lfo_set_sample_rate(l, sample_rate);
+    Lfo_set_phase(l, 0);
+    Lfo_set_mode(l, MODULATION_LFO_BIPOLAR);
+    Lfo_set_depth(l, F64_ONE);
+    Lfo_set_sh_value(l, first);
+    Lfo_set_rng(l, rng);
+    return l;
+}
+
 # new -- f0 in [20, 2000] Hz, sample_rate > 0 finite. Returns ptr or neg error:
 # SVARA_ERR_COMPUTATION when any of its memory is refused, naad's for the noise and the
 # LFO too.
 #must_use
 fn svara_glottal_new(f0, sample_rate) {
+    return svara_glottal_new_a(default_alloc(), f0, sample_rate);
+}
+
+# glottal_new_a -- as above, from the Allocator `al`, which also gives the buffers its first
+# tone needs (ADR-0021).
+#must_use
+fn svara_glottal_new_a(al, f0, sample_rate) {
     if (svara_f0_in_range(f0) == 0) { return SVARA_ERR_INVALID_PITCH; }
     if (f64_le(sample_rate, 0) == 1) { return SVARA_ERR_INVALID_FORMANT; }
     if (svara_is_finite(sample_rate) == 0) { return SVARA_ERR_INVALID_FORMANT; }
 
-    var self = alloc(sizeof(SvGlottalSource));
+    var self = alloc_via(al, sizeof(SvGlottalSource));
     if (self == 0) { return SVARA_ERR_COMPUTATION; }
     svara_glottal_defaults(self, f0, sample_rate);
+    SvGlottalSource_set_al(self, al);
     SvGlottalSource_set_tone_xs(self, 0);
     SvGlottalSource_set_tone_ys(self, 0);
-    var rng = svara_rng_new(SVARA_RNG_DEFAULT_SEED);
+    var rng = svara_rng_new_a(al, SVARA_RNG_DEFAULT_SEED);
     if (svara_is_err(rng) == 1) { return rng; }
     SvGlottalSource_set_rng(self, rng);
-    # From naad 2.3.4 both constructors return NAAD_ERR_ALLOCATION (-6) for a
+    # Both return NAAD_ERR_ALLOCATION (-6), as naad's own do from 2.3.4 on, for a
     # refused allocation (naad ADR-0010). Kept as a handle, that code built a
     # source that looked whole and faulted at first use: a refused noise
     # allocation at 0xfffffffffffffffa on the first sample. The sample
     # rate was validated above, so a refused allocation is the only error left.
     # [measured: tests/allocrefused.tcyr; gdb si_addr on the unfixed tree]
-    var nz = noise_new(NOISE_WHITE, SV_G_NOISE_SEED);
+    var nz = _svara_noise_new_a(al, NOISE_WHITE, SV_G_NOISE_SEED);
     if (naad_is_err(nz) == 1) { return svara_map_naad_error(nz); }
-    var lf = modulation_lfo_new(MODULATION_LFO_SINE, SV_G_0_001, sample_rate);
+    var lf = _svara_lfo_new_a(al, MODULATION_LFO_SINE, SV_G_0_001, sample_rate);
     if (naad_is_err(lf) == 1) { return svara_map_naad_error(lf); }
     SvGlottalSource_set_aspiration_noise(self, nz);
     SvGlottalSource_set_vibrato_lfo(self, lf);
@@ -591,9 +666,10 @@ fn svara_prosody_eval(xs, ys, n, tc) {
 # none yet. SVARA_ERR_NONE, or SVARA_ERR_COMPUTATION when they are refused.
 #must_use
 fn svara_glottal_tone_room(self) {
+    var al = svara_own_al(SvGlottalSource_al(self));
     if (load64(self + SV_GS_TONE_XS) != 0) { return SVARA_ERR_NONE; }
-    var xs = alloc(64);
-    var ys = alloc(64);
+    var xs = alloc_via(al, 64);
+    var ys = alloc_via(al, 64);
     if ((xs == 0) | (ys == 0)) { return SVARA_ERR_COMPUTATION; }
     store64(self + SV_GS_TONE_XS, xs);
     store64(self + SV_GS_TONE_YS, ys);

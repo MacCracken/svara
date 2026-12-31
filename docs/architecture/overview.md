@@ -105,6 +105,13 @@ into it (`tests/scratch.tcyr`).
 
 `tests/allocbudget.tcyr` pins the result as marginal arena bytes per sample.
 
+**An object keeps to the Allocator it was made with.** Since 3.15.2 a constructor's code is
+in its form `..._a(al, ...)`, and the plain name calls that with `default_alloc()`. What takes
+memory later (a source, a tract, a context, a batch renderer) keeps `al` in its last field.
+So no function on a render path calls `alloc` itself: it asks the object
+(`svara_own_al`). `tests/allocator.tcyr` holds each form to the plain one. See
+[ADR-0021](../adr/0021-constructors-take-an-allocator.md).
+
 **`alloc` answers 0, and nothing stops.** So a constructor looks at what it got and
 answers `SVARA_ERR_COMPUTATION`, and whoever takes an object asks whether it is one
 (`svara_is_refused`). `tests/allocrefused.tcyr` refuses each request of every constructor

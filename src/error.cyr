@@ -91,9 +91,15 @@ fn svara_count_from_f64(x) {
 # BEFORE the multiply so the product cannot wrap past its own cap.
 #must_use
 fn svara_alloc_samples(n) {
+    return svara_alloc_samples_a(default_alloc(), n);
+}
+
+# alloc_samples_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_alloc_samples_a(al, n) {
     if (n <= 0) { return 0; }
     if (n > SV_MAX_SAMPLES) { return 0; }
-    return alloc(n * 8);
+    return alloc_via(al, n * 8);
 }
 
 # 1 if `v` is a vec whose every element is set, 0 for a null vec or a null element.
@@ -107,6 +113,19 @@ fn svara_vec_all_set(v) {
         i = i + 1;
     }
     return 1;
+}
+
+# ---- whose memory (ADR-0021, 3.15.2) ---------------------------------------------
+# A constructor `..._a(al, ...)` takes everything from the Allocator `al`, and the one
+# without `_a` calls it with `default_alloc()`. An object that takes memory later keeps its
+# Allocator in a field `al` and takes it from there.
+
+# own_al -- the Allocator an object keeps, or the global heap's where it keeps none: 0 is
+# what a source or a tract holds whose fields a consumer wrote, as prani does.
+#must_use
+fn svara_own_al(al) {
+    if (al == 0) { return default_alloc(); }
+    return al;
 }
 
 # ---- refused memory (ADR-0020, 3.15.1) -------------------------------------------
@@ -126,7 +145,13 @@ fn svara_is_refused(p) {
 # vec_empty -- an empty vec, or SVARA_ERR_COMPUTATION when its memory is refused.
 #must_use
 fn svara_vec_empty() {
-    var v = vec_new();
+    return svara_vec_empty_a(default_alloc());
+}
+
+# vec_empty_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vec_empty_a(al) {
+    var v = vec_new_a(al);
     if (v == 0) { return SVARA_ERR_COMPUTATION; }
     return v;
 }
@@ -135,7 +160,13 @@ fn svara_vec_empty() {
 # vec as it was, when its growth is refused.
 #must_use
 fn svara_vec_append(v, x) {
-    if (vec_push_a(default_alloc(), v, x) < 0) { return SVARA_ERR_COMPUTATION; }
+    return svara_vec_append_a(default_alloc(), v, x);
+}
+
+# vec_append_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vec_append_a(al, v, x) {
+    if (vec_push_a(al, v, x) < 0) { return SVARA_ERR_COMPUTATION; }
     return SVARA_ERR_NONE;
 }
 
@@ -144,7 +175,13 @@ fn svara_vec_append(v, x) {
 # later write must not reach svara's copy.
 #must_use
 fn svara_vec_copy(v) {
-    var c = vec_with_capacity(vec_len(v));
+    return svara_vec_copy_a(default_alloc(), v);
+}
+
+# vec_copy_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vec_copy_a(al, v) {
+    var c = vec_with_capacity_a(al, vec_len(v));
     if (c == 0) { return SVARA_ERR_COMPUTATION; }
     var i = 0;
     while (i < vec_len(v)) { vec_push(c, vec_get(v, i)); i = i + 1; }
@@ -187,17 +224,23 @@ fn svara_vec_room_bytes(n) { return n * 8; }
 # through 3.15.0 ended the process.
 #must_use
 fn svara_vec_adopt(buf, n, bytes) {
-    if (n <= 0) { return svara_vec_empty(); }
+    return svara_vec_adopt_a(default_alloc(), buf, n, bytes);
+}
+
+# vec_adopt_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_vec_adopt_a(al, buf, n, bytes) {
+    if (n <= 0) { return svara_vec_empty_a(al); }
     var slots = bytes / 8;
     var data = buf;
     if (slots < n) {
-        data = svara_alloc_samples(n);
+        data = svara_alloc_samples_a(al, n);
         if (data == 0) { return SVARA_ERR_COMPUTATION; }
         var i = 0;
         while (i < n) { store64(data + i * 8, load64(buf + i * 8)); i = i + 1; }
         slots = n;
     }
-    var v = vec_from_buf(data, n, slots);
+    var v = vec_from_buf_a(al, data, n, slots);
     if (v == 0) { return SVARA_ERR_COMPUTATION; }
     return v;
 }
@@ -212,13 +255,19 @@ fn svara_vec_adopt(buf, n, bytes) {
 # 0, and at most SV_MAX_SAMPLES). 0, or SVARA_ERR_COMPUTATION when the room is refused.
 #must_use
 fn svara_samples_acc_init(acc, expect) {
+    return svara_samples_acc_init_a(default_alloc(), acc, expect);
+}
+
+# samples_acc_init_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_samples_acc_init_a(al, acc, expect) {
     store64(acc, 0);
     store64(acc + 8, 0);
     store64(acc + 16, 0);
     if (expect <= 0) { return 0; }
     var e = expect;
     if (e > SV_MAX_SAMPLES) { e = SV_MAX_SAMPLES; }
-    var b = svara_alloc_samples(e);
+    var b = svara_alloc_samples_a(al, e);
     if (b == 0) { return SVARA_ERR_COMPUTATION; }
     store64(acc, b);
     store64(acc + 16, e);
@@ -230,13 +279,19 @@ fn svara_samples_acc_init(acc, expect) {
 # holds, or when a growth is refused. A refusal appends nothing.
 #must_use
 fn svara_samples_acc_append(acc, src, n) {
+    return svara_samples_acc_append_a(default_alloc(), acc, src, n);
+}
+
+# samples_acc_append_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_samples_acc_append_a(al, acc, src, n) {
     var len = load64(acc + 8);
     if (n > SV_MAX_SAMPLES - len) { return SVARA_ERR_COMPUTATION; }
     var need = len + n;
     var buf = load64(acc);
     if (need > load64(acc + 16)) {
         var cap = svara_vec_cap_for(need);
-        var grown = svara_alloc_samples(cap);
+        var grown = svara_alloc_samples_a(al, cap);
         if (grown == 0) { return SVARA_ERR_COMPUTATION; }
         var i = 0;
         while (i < len) { store64(grown + i * 8, load64(buf + i * 8)); i = i + 1; }
@@ -258,9 +313,15 @@ fn svara_samples_acc_len(acc) { return load64(acc + 8); }
 # SVARA_ERR_COMPUTATION when its header is refused.
 #must_use
 fn svara_samples_acc_vec(acc) {
+    return svara_samples_acc_vec_a(default_alloc(), acc);
+}
+
+# samples_acc_vec_a -- as above, from the Allocator `al` (ADR-0021).
+#must_use
+fn svara_samples_acc_vec_a(al, acc) {
     var len = load64(acc + 8);
-    if (len == 0) { return svara_vec_empty(); }
-    return svara_vec_adopt(load64(acc), len, load64(acc + 16) * 8);
+    if (len == 0) { return svara_vec_empty_a(al); }
+    return svara_vec_adopt_a(al, load64(acc), len, load64(acc + 16) * 8);
 }
 
 # ---- module scratch ----------------------------------------------------------
